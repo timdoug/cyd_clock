@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/gpio_ll.h"
 #include "config.h"
 
 static const char *TAG = "led";
@@ -25,8 +26,20 @@ static const char *TAG = "led";
 // esp_timer task dispatch stalled (timers stayed armed but never fired,
 // which also defeated an is_active-based recovery check).
 //
-// Residual rising-edge error: the LEDC duty latches at the next PWM period,
-// up to ~50 us at 20 kHz; everything software-side is ~1 us.
+// The header pin's rising edge is set at the esp_timer instant that the
+// clock pairing (pps_pair) maps to the boundary. The pairing is re-taken
+// PPS_REREAD_LEAD_US before the edge: ESP-IDF's adjtime() slews at 1/64
+// (15625 ppm), and chrony's driver (sys_esp32.c) calls it every few
+// seconds, so a pairing taken at the coarse wake (~700 us early) could
+// misplace the edge by ~11 us while a slew runs. Residual error: ~1 us
+// (esp_timer resolution and the pin write). The LED goes through LEDC,
+// whose duty latches at the next PWM period, up to ~50 us later at 20 kHz.
+//
+// With PPS_EDGE_LOG (make PPS_EDGE_LOG=1), each edge is logged as
+// "edge <unix second> <residual> us": the system clock's reading at the
+// edge minus the second. Against a time-interval counter measuring
+// header edge minus a reference PPS, the system clock's error (positive =
+// fast) is residual - interval.
 
 #define PPS_LED_PIN LED_PIN_R
 
@@ -36,10 +49,12 @@ static const char *TAG = "led";
 // remainder, so the edge carries no semaphore wake jitter.
 #define PPS_WAKE_EARLY_US 700
 
-// Interrupts are masked for this final stretch of the spin so nothing can
-// land between the spin exit and the duty latch trigger. Short enough that
-// a delayed core-1 tick doesn't matter.
-#define PPS_MASKED_SPIN_US 50
+// The clock pairing is re-taken this far before the edge, bounding the
+// slew extrapolation error to under 1 us. Interrupts are masked from just
+// after the re-pairing to the edge, so nothing can land between the spin
+// exit and the pin write; short enough that a delayed core-1 tick doesn't
+// matter.
+#define PPS_REREAD_LEAD_US 60
 
 // Post-wake clock reread bounds: spin at most this far to the boundary...
 #define PPS_SPIN_MAX_US 5000
@@ -77,6 +92,30 @@ static bool pps_sleep_us(uint32_t sleep_us) {
                           pdMS_TO_TICKS(sleep_us / 1000 + 1000)) == pdTRUE;
 }
 
+// Wall-clock microseconds, with the matching esp_timer instant in *mono.
+// Sandwiching gettimeofday between two monotonic reads removes the
+// pairing skew. gettimeofday takes a mutex, so this cannot run with
+// interrupts masked.
+static int64_t pps_pair(int64_t *mono) {
+    struct timeval tv;
+    int64_t m0 = esp_timer_get_time();
+    gettimeofday(&tv, NULL);
+    *mono = (m0 + esp_timer_get_time()) / 2;
+    return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
+// Spin to the esp_timer instant `edge`, raise the header pin, and return
+// the esp_timer instant of the write. In IRAM, with the register written
+// directly, so no flash cache miss can delay the edge (noinline keeps it
+// out of the flash-resident caller). Called with
+// interrupts masked.
+static int64_t IRAM_ATTR __attribute__((noinline)) pps_fire(int64_t edge) {
+    int64_t t0;
+    while ((t0 = esp_timer_get_time()) < edge) { }
+    gpio_ll_set_level(&GPIO, PPS_OUT_PIN, 1);
+    return (t0 + esp_timer_get_time()) / 2;
+}
+
 static void pps_task(void *arg) {
     (void)arg;
     for (;;) {
@@ -88,47 +127,68 @@ static void pps_task(void *arg) {
         }
         uint8_t b = pps_brightness;
 
-        struct timeval tv;
-        gettimeofday(&tv, NULL);
-        uint32_t us_to_boundary = 1000000 - (uint32_t)tv.tv_usec;
+        int64_t mono;
+        int64_t now = pps_pair(&mono);
+        int64_t us_to_boundary = 1000000 - now % 1000000;
         if (us_to_boundary > PPS_WAKE_EARLY_US) {
-            if (!pps_sleep_us(us_to_boundary - PPS_WAKE_EARLY_US)) {
+            if (!pps_sleep_us((uint32_t)(us_to_boundary - PPS_WAKE_EARLY_US))) {
                 ESP_LOGW(TAG, "PPS wake missed; rescheduling");
                 continue;
             }
+            // NTP may have moved the boundary during the sleep
+            now = pps_pair(&mono);
         }
 
-        // Reread the clock (NTP may have moved the boundary during the
-        // sleep) and pin the edge to the monotonic clock, immune to a wall
-        // step mid-spin. Sandwiching gettimeofday between two monotonic
-        // reads removes the pairing skew.
-        int64_t m0 = esp_timer_get_time();
-        gettimeofday(&tv, NULL);
-        int64_t mono = (m0 + esp_timer_get_time()) / 2;
-        uint32_t usec = (uint32_t)tv.tv_usec;
-        if (usec >= 1000000 - PPS_SPIN_MAX_US) {
-            int64_t edge = mono + (int64_t)(1000000 - usec);
-            // Pre-stage the duty so only the cheap latch trigger remains
-            // after the spin.
-            if (b) ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1,
-                                 255 - gamma_correct(b));
-            while (esp_timer_get_time() < edge - PPS_MASKED_SPIN_US) { }
-            portENTER_CRITICAL(&pps_spin_lock);
-            while (esp_timer_get_time() < edge) { }
-            gpio_set_level(PPS_OUT_PIN, 1);   // the unlatched edge goes first
-            // Re-check the live setting under the critical section (pps_task
-            // and led_set_brightness both run on core 1, so this read and the
-            // latch are atomic against a mid-pulse zeroing): if the user just
-            // zeroed brightness, skip the duty latch so the LED stays dark now
-            // instead of relighting for the rest of the pulse.
-            if (b && pps_brightness) ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
-            portEXIT_CRITICAL(&pps_spin_lock);
-        } else if (usec >= PPS_LATE_FIRE_US) {
-            continue;
+        // The boundary to mark: the next one if it is near, or one just
+        // passed (late wake), fired at once; otherwise the wall clock
+        // jumped, so skip the beat.
+        int64_t into_second = now % 1000000;
+        int64_t target;
+        if (into_second >= 1000000 - PPS_SPIN_MAX_US) {
+            target = now - into_second + 1000000;
+        } else if (into_second < PPS_LATE_FIRE_US) {
+            target = now - into_second;
         } else {
-            gpio_set_level(PPS_OUT_PIN, 1);
-            if (b && pps_brightness) set_led_duty(255 - gamma_correct(b));
+            continue;
         }
+
+        // Pre-stage the duty so only the cheap latch trigger remains after
+        // the edge.
+        if (b) ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1,
+                             255 - gamma_correct(b));
+
+        // Pin the edge to the monotonic clock, immune to a wall step
+        // mid-spin, and re-pair just before it.
+        int64_t edge = mono + (target - now);
+        while (esp_timer_get_time() < edge - PPS_REREAD_LEAD_US) { }
+        now = pps_pair(&mono);
+        edge = mono + (target - now);
+        // A step between the pairings moved the boundary; skip rather than
+        // spin with interrupts masked or fire far off it.
+        if (edge - mono > 2 * PPS_REREAD_LEAD_US ||
+            edge - mono < -PPS_LATE_FIRE_US) {
+            continue;
+        }
+
+        portENTER_CRITICAL(&pps_spin_lock);
+        int64_t fired = pps_fire(edge);   // the unlatched edge goes first
+        // Re-check the live setting under the critical section (pps_task
+        // and led_set_brightness both run on core 1, so this read and the
+        // latch are atomic against a mid-pulse zeroing): if the user just
+        // zeroed brightness, skip the duty latch so the LED stays dark now
+        // instead of relighting for the rest of the pulse.
+        if (b && pps_brightness) ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+        portEXIT_CRITICAL(&pps_spin_lock);
+
+#if PPS_EDGE_LOG
+        // The slew extrapolation over the few us back to the edge is
+        // negligible.
+        now = pps_pair(&mono);
+        ESP_LOGI(TAG, "edge %lld %+lld us", (long long)(target / 1000000),
+                 (long long)(now - (mono - fired) - target));
+#else
+        (void)fired;
+#endif
 
         // Falling edge needs no precision. Always write OFF, even if
         // brightness changed mid-pulse, so no path leaves the LED latched.
@@ -150,6 +210,8 @@ void led_init(void) {
         .intr_type    = GPIO_INTR_DISABLE,
     };
     gpio_config(&io_conf);
+    // Fastest edge into a time-interval counter's input threshold
+    gpio_set_drive_capability(PPS_OUT_PIN, GPIO_DRIVE_CAP_3);
     gpio_set_level(LED_PIN_G, 1);
     gpio_set_level(LED_PIN_B, 1);
     gpio_set_level(PPS_OUT_PIN, 0);   // active high, idle low

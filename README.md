@@ -152,12 +152,19 @@ disciplined clock, and rendering happens on the other core from WiFi and lwIP.
 
 The red LED and a header pin (GPIO27 on the 2.8" board, GPIO22 on the 2.4")
 pulse once a second, with the rising edge on the second boundary. The pulse
-task wakes just before the boundary and spins out the last stretch with
-interrupts masked, which puts the header pin's edge within about a microsecond
-of the disciplined clock's second. The LED goes through the PWM peripheral,
+task wakes just before the boundary, rereads the clock 60 us out, and spins
+out the rest with interrupts masked, which puts the header pin's edge within
+about a microsecond of the disciplined clock's second. The LED goes through the PWM peripheral,
 which adds up to about 50 us while the new duty cycle latches. LED brightness
 is adjustable, and at zero the LED goes dark while the header pin keeps
 pulsing.
+
+To measure the clock against a reference PPS with a time-interval counter,
+build with `make PPS_EDGE_LOG=1 run`. Each edge is then logged as
+`edge <unix second> <residual> us`, the clock's reading at the edge minus
+the second. With the counter measuring the header edge minus the reference
+edge, the clock's error (positive when fast) is the residual minus the
+interval.
 
 ## Languages
 

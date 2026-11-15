@@ -18,7 +18,11 @@ CHRONY_KEY = 8F375C7E8D0EE125A3D3BD51537E2B76F7680DAC
 # CYD_BOARD env var or `make CYD_BOARD=esp32_2432s024 ...`.
 CYD_BOARD ?= esp32_2432s028
 
-IDF = idf.py -D CYD_BOARD=$(CYD_BOARD)
+# `make PPS_EDGE_LOG=1 ...` logs each 1PPS edge's offset from the
+# disciplined clock, for time-interval counter measurements.
+PPS_EDGE_LOG ?= 0
+
+IDF = idf.py -D CYD_BOARD=$(CYD_BOARD) -D PPS_EDGE_LOG=$(PPS_EDGE_LOG)
 IDF_PORT = $(IDF) -p $(PORT)
 IDF_FLASH = $(IDF_PORT) -b $(BAUD)
 

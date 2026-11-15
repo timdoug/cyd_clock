@@ -59,6 +59,12 @@ message(STATUS "CYD board: ${CYD_BOARD}")
 target_compile_definitions(${COMPONENT_LIB}
     PRIVATE CYD_BOARD_INCLUDE="boards/${CYD_BOARD}.h")
 
+# -DPPS_EDGE_LOG=1 logs each 1PPS edge's offset from the disciplined clock
+# (led.c), for measurements with a time-interval counter. Off by default.
+if(PPS_EDGE_LOG)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PPS_EDGE_LOG=1)
+endif()
+
 add_custom_target(version_header ALL
     COMMAND
         ${CMAKE_COMMAND}
