@@ -93,6 +93,24 @@ static struct {
     .started = false,
 };
 
+#if CONFIG_LWIP_IPV6_DHCP6
+// Stateless DHCPv6 (DNS servers from the network), run in the TCP/IP
+// thread. Enabled on association, not at init: esp_netif adds the lwIP
+// netif at station start, and netif_add() clears the client data that
+// holds the DHCPv6 state. On a later association,
+// dhcp6_enable_stateless() returns ERR_OK with the client unchanged.
+static esp_err_t enable_dhcp6(void *ctx) {
+    struct netif *lwip_netif = esp_netif_get_netif_impl((esp_netif_t *)ctx);
+    if (lwip_netif) {
+        err_t err = dhcp6_enable_stateless(lwip_netif);
+        if (err != ERR_OK) {
+            ESP_LOGW(TAG, "DHCPv6 stateless start failed: %d", err);
+        }
+    }
+    return ESP_OK;
+}
+#endif
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT) {
@@ -104,7 +122,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 // Create the link-local on association, not at init: too early
                 // (before the interface is up) silently yields no IPv6 address.
                 esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-                if (sta) esp_netif_create_ip6_linklocal(sta);
+                if (sta) {
+                    esp_netif_create_ip6_linklocal(sta);
+#if CONFIG_LWIP_IPV6_DHCP6
+                    esp_netif_tcpip_exec(enable_dhcp6, sta);
+#endif
+                }
                 break;
             }
             case WIFI_EVENT_STA_DISCONNECTED: {
@@ -183,16 +206,7 @@ void wifi_init(void) {
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_t *netif = esp_netif_create_default_wifi_sta();
-#if CONFIG_LWIP_IPV6_DHCP6
-    struct netif *lwip_netif = esp_netif_get_netif_impl(netif);
-    if (lwip_netif) {
-        err_t err = dhcp6_enable_stateless(lwip_netif);
-        if (err != ERR_OK) {
-            ESP_LOGW(TAG, "DHCPv6 stateless start failed: %d", err);
-        }
-    }
-#endif
+    esp_netif_create_default_wifi_sta();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
