@@ -24,6 +24,8 @@
 static const char *TAG = "wifi";
 
 static EventGroupHandle_t wifi_event_group;
+// Set while the station has a usable address: IPv4, or a global IPv6
+// address (enough on an IPv6-only network)
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 #define WIFI_SCAN_DONE_BIT BIT2
@@ -111,6 +113,23 @@ static esp_err_t enable_dhcp6(void *ctx) {
 }
 #endif
 
+// The station has a usable address (IPv4 or global IPv6): connect is
+// complete, so setup, the main loop and time sync proceed. A dual-stack
+// network calls this once per family; the repeat is harmless.
+static void station_got_address(void) {
+    // Under the lock like every other writer: an interleaving
+    // schedule_reconnect must not resurrect pending state or leave the
+    // doubled delay behind after a successful connect.
+    portENTER_CRITICAL(&wifi_state_lock);
+    retry_count = 0;
+    reconnect_delay_ms = WIFI_RECONNECT_MIN_MS;
+    reconnect_pending = false;
+    portEXIT_CRITICAL(&wifi_state_lock);
+    xEventGroupClearBits(wifi_event_group, WIFI_FAIL_BIT);
+    xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
+    ntp_network_changed(true);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT) {
@@ -175,23 +194,13 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         if (event_id == IP_EVENT_STA_GOT_IP) {
             ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
             ESP_LOGI(TAG, "Got IPv4: " IPSTR, IP2STR(&event->ip_info.ip));
-            // Under the lock like every other writer: an interleaving
-            // schedule_reconnect must not resurrect pending state or leave
-            // the doubled delay behind after a successful connect.
-            portENTER_CRITICAL(&wifi_state_lock);
-            retry_count = 0;
-            reconnect_delay_ms = WIFI_RECONNECT_MIN_MS;
-            reconnect_pending = false;
-            portEXIT_CRITICAL(&wifi_state_lock);
-            xEventGroupClearBits(wifi_event_group, WIFI_FAIL_BIT);
-            xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
-            ntp_network_changed(true);
+            station_got_address();
         } else if (event_id == IP_EVENT_GOT_IP6) {
             ip_event_got_ip6_t *event = (ip_event_got_ip6_t *)event_data;
             ESP_LOGI(TAG, "Got IPv6: " IPV6STR, IPV62STR(event->ip6_info.ip));
             // A link-local address arrives before any route to NTP servers.
             if (esp_netif_ip6_get_addr_type(&event->ip6_info.ip) == ESP_IP6_ADDR_IS_GLOBAL) {
-                ntp_network_changed(true);
+                station_got_address();
             }
         }
     }
