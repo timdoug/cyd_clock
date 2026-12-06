@@ -83,11 +83,14 @@ static void IRAM_ATTR pps_wake_cb(void *arg) {
     if (hpw == pdTRUE) esp_timer_isr_dispatch_need_yield();
 }
 
-// False on a missed wake; the caller recomputes from the clock either way.
-static bool pps_sleep_us(uint32_t sleep_us) {
+// Sleep until the esp_timer instant `wake`. False on a missed wake; the
+// caller recomputes from the clock either way.
+static bool pps_sleep_until(int64_t wake) {
     esp_timer_stop(pps_wake_timer);
     xSemaphoreTake(pps_wake_sem, 0);             // drain a stale give
-    esp_timer_start_once(pps_wake_timer, sleep_us);
+    int64_t sleep_us = wake - esp_timer_get_time();
+    if (sleep_us <= 0) return true;   // wake time already reached
+    esp_timer_start_once_at(pps_wake_timer, (uint64_t)wake);
     return xSemaphoreTake(pps_wake_sem,
                           pdMS_TO_TICKS(sleep_us / 1000 + 1000)) == pdTRUE;
 }
@@ -131,7 +134,7 @@ static void pps_task(void *arg) {
         int64_t now = pps_pair(&mono);
         int64_t us_to_boundary = 1000000 - now % 1000000;
         if (us_to_boundary > PPS_WAKE_EARLY_US) {
-            if (!pps_sleep_us((uint32_t)(us_to_boundary - PPS_WAKE_EARLY_US))) {
+            if (!pps_sleep_until(mono + us_to_boundary - PPS_WAKE_EARLY_US)) {
                 ESP_LOGW(TAG, "PPS wake missed; rescheduling");
                 continue;
             }

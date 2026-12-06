@@ -96,8 +96,14 @@ static void IRAM_ATTR clock_tick_cb(void *arg) {
 }
 
 static void clock_tick_arm(void) {
+    // Pair the wall-clock read with the esp_timer instant (the midpoint of
+    // two reads around it) so the alarm is armed at an absolute instant;
+    // the time spent below, mainly the digit prediction, then does not
+    // delay the tick.
     struct timeval tv;
+    int64_t m0 = esp_timer_get_time();
     gettimeofday(&tv, NULL);
+    int64_t mono = (m0 + esp_timer_get_time()) / 2;
 
     uint32_t usec = (uint32_t)tv.tv_usec;
     uint32_t phase = usec % CLOCK_TICK_PERIOD_US;
@@ -118,12 +124,16 @@ static void clock_tick_arm(void) {
     }
     clock_latency_us = applied_latency_us;
 
-    int64_t us_until = (int64_t)us_to_tick - (int64_t)clock_latency_us;
-    // Too-soon guard: if the compensated fire time has already passed, fire
-    // once near the target instead of spin-waking until the boundary.
-    if (us_until < 500) us_until = 500;
+    int64_t alarm_us = mono + (int64_t)us_to_tick - (int64_t)clock_latency_us;
+    // Too-soon guard: if the compensated fire time has already passed (or
+    // is under 500 us away), fire once near the target instead of
+    // spin-waking until the boundary. This also keeps the alarm in the
+    // future; esp_timer_start_once_at() returns ESP_ERR_INVALID_ARG for an
+    // alarm more than the minimum timer period in the past.
     esp_timer_stop(clock_tick_timer);
-    esp_timer_start_once(clock_tick_timer, (uint64_t)us_until);
+    int64_t earliest_us = esp_timer_get_time() + 500;
+    if (alarm_us < earliest_us) alarm_us = earliest_us;
+    esp_timer_start_once_at(clock_tick_timer, (uint64_t)alarm_us);
 }
 
 // Hold until BOOT is released so one press doesn't double-trigger; feeds
