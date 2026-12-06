@@ -41,7 +41,10 @@ static const char *TAG = "led";
 // "edge <unix second> <residual> us": the system clock's reading at the
 // edge minus the second. Against a time-interval counter measuring
 // header edge minus a reference PPS, the system clock's error (positive =
-// fast) is residual - interval.
+// fast) is residual - interval. A residual marked "(uncertain)" came from
+// a disturbed clock pairing. A beat without a pulse is logged as
+// "edge <unix second> skipped, ..." with the reason (late, or a disturbed
+// pairing before the edge).
 
 #define PPS_LED_PIN LED_PIN_R
 
@@ -70,6 +73,12 @@ static const char *TAG = "led";
 // an NTP step during the sleep) would be a wrong reading on a
 // time-interval counter, so the beat is skipped instead.
 #define PPS_LATE_FIRE_US 300
+
+// The final pairing places the wall-clock reading at the midpoint of two
+// monotonic reads, so an interrupt between them misplaces the edge by up
+// to half their spread. A pairing wider than this skips the beat; an
+// undisturbed one spans a few us.
+#define PPS_PAIR_MAX_SPREAD_US 25
 
 // LEDC 8-bit, active-low: duty 256 = always HIGH = LED off.
 #define LED_DUTY_OFF 256
@@ -108,15 +117,18 @@ static bool pps_sleep_until(int64_t wake) {
                           pdMS_TO_TICKS(sleep_us / 1000 + 1000)) == pdTRUE;
 }
 
-// Wall-clock microseconds, with the matching esp_timer instant in *mono.
-// Sandwiching gettimeofday between two monotonic reads removes the
-// pairing skew. gettimeofday takes a mutex, so this cannot run with
-// interrupts masked.
-static int64_t pps_pair(int64_t *mono) {
+// Wall-clock microseconds, with the matching esp_timer instant in *mono
+// and, if `spread` is not NULL, the time between the two monotonic reads
+// (the pairing's uncertainty is half of it). Sandwiching gettimeofday
+// between two monotonic reads removes the pairing skew. gettimeofday takes
+// a mutex, so this cannot run with interrupts masked.
+static int64_t pps_pair(int64_t *mono, int64_t *spread) {
     struct timeval tv;
     int64_t m0 = esp_timer_get_time();
     gettimeofday(&tv, NULL);
-    *mono = (m0 + esp_timer_get_time()) / 2;
+    int64_t m1 = esp_timer_get_time();
+    *mono = (m0 + m1) / 2;
+    if (spread) *spread = m1 - m0;
     return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
 }
 
@@ -148,7 +160,7 @@ static void pps_task(void *arg) {
         uint8_t b = pps_brightness;
 
         int64_t mono;
-        int64_t now = pps_pair(&mono);
+        int64_t now = pps_pair(&mono, NULL);
         int64_t us_to_boundary = 1000000 - now % 1000000;
         int64_t wake_early = PPS_WAKE_EARLY_US +
                              ((us_to_boundary + (1 << PPS_SLEW_SHIFT) - 1) >> PPS_SLEW_SHIFT);
@@ -158,7 +170,7 @@ static void pps_task(void *arg) {
                 continue;
             }
             // NTP may have moved the boundary during the sleep
-            now = pps_pair(&mono);
+            now = pps_pair(&mono, NULL);
         }
 
         // The boundary to mark: the next one if it is near, or one just
@@ -184,8 +196,16 @@ static void pps_task(void *arg) {
         // mid-spin, and re-pair just before it.
         int64_t edge = mono + (target - now);
         while (esp_timer_get_time() < edge - PPS_REREAD_LEAD_US) { }
-        now = pps_pair(&mono);
+        int64_t spread;
+        now = pps_pair(&mono, &spread);
         edge = mono + (target - now);
+        if (spread > PPS_PAIR_MAX_SPREAD_US) {
+#if PPS_EDGE_LOG
+            ESP_LOGI(TAG, "edge %lld skipped, pairing spread %lld us",
+                     (long long)(target / 1000000), (long long)spread);
+#endif
+            continue;
+        }
         // A step between the pairings moved the boundary; skip rather than
         // spin with interrupts masked or fire far off it.
         if (edge - mono > 2 * PPS_REREAD_LEAD_US ||
@@ -213,10 +233,15 @@ static void pps_task(void *arg) {
 
 #if PPS_EDGE_LOG
         // The slew extrapolation over the few us back to the edge is
-        // negligible.
-        now = pps_pair(&mono);
-        ESP_LOGI(TAG, "edge %lld %+lld us", (long long)(target / 1000000),
-                 (long long)(now - (mono - fired) - target));
+        // negligible. A disturbed pairing is retaken; a residual from one
+        // that stays wide is marked.
+        for (int i = 0; i < 3; i++) {
+            now = pps_pair(&mono, &spread);
+            if (spread <= PPS_PAIR_MAX_SPREAD_US) break;
+        }
+        ESP_LOGI(TAG, "edge %lld %+lld us%s", (long long)(target / 1000000),
+                 (long long)(now - (mono - fired) - target),
+                 spread > PPS_PAIR_MAX_SPREAD_US ? " (uncertain)" : "");
 #else
         (void)fired;
 #endif
