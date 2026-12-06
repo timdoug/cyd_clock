@@ -127,13 +127,18 @@ static void clock_tick_arm(void) {
     int64_t alarm_us = mono + (int64_t)us_to_tick - (int64_t)clock_latency_us;
     // Too-soon guard: if the compensated fire time has already passed (or
     // is under 500 us away), fire once near the target instead of
-    // spin-waking until the boundary. This also keeps the alarm in the
-    // future; esp_timer_start_once_at() returns ESP_ERR_INVALID_ARG for an
-    // alarm more than the minimum timer period in the past.
+    // spin-waking until the boundary.
     esp_timer_stop(clock_tick_timer);
     int64_t earliest_us = esp_timer_get_time() + 500;
     if (alarm_us < earliest_us) alarm_us = earliest_us;
-    esp_timer_start_once_at(clock_tick_timer, (uint64_t)alarm_us);
+    // esp_timer_start_once_at() returns ESP_ERR_INVALID_ARG for an alarm
+    // already in the past, which happens if this task is preempted for
+    // longer than the 500 us margin. The main loop rearms only after a
+    // tick, so an unarmed timer would freeze the display; the relative
+    // start is the fallback.
+    if (esp_timer_start_once_at(clock_tick_timer, (uint64_t)alarm_us) != ESP_OK) {
+        esp_timer_start_once(clock_tick_timer, 500);
+    }
 }
 
 // Hold until BOOT is released so one press doesn't double-trigger; feeds

@@ -89,8 +89,12 @@ static bool pps_sleep_until(int64_t wake) {
     esp_timer_stop(pps_wake_timer);
     xSemaphoreTake(pps_wake_sem, 0);             // drain a stale give
     int64_t sleep_us = wake - esp_timer_get_time();
-    if (sleep_us <= 0) return true;   // wake time already reached
-    esp_timer_start_once_at(pps_wake_timer, (uint64_t)wake);
+    // A wake time already reached, or passed during preemption before the
+    // start call (ESP_ERR_INVALID_ARG), needs no sleep.
+    if (sleep_us <= 0 ||
+        esp_timer_start_once_at(pps_wake_timer, (uint64_t)wake) != ESP_OK) {
+        return true;
+    }
     return xSemaphoreTake(pps_wake_sem,
                           pdMS_TO_TICKS(sleep_us / 1000 + 1000)) == pdTRUE;
 }
