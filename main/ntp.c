@@ -70,9 +70,22 @@ static void apply_config(void) {
     snprintf(directive, sizeof(directive), "pool %s iburst%s%s%s", server, maxsources,
              nts ? " nts" : "",
              family == NTP_FAMILY_IPV4 ? " ipv4" : family == NTP_FAMILY_IPV6 ? " ipv6" : "");
+    // The new source is added after the old one is removed: adding a
+    // source at an address already in use returns NSR_AlreadyInUse, which
+    // the same server with only NTS or the family changed would hit. If
+    // the add fails (NSR_InvalidAF for an IPv4 address with the family
+    // set to ipv6, say), the previous directive is added back, so time
+    // sync keeps a source.
+    static char active[sizeof(directive)];
     uint32_t group;
-    if (!ces_add_source(directive, &group)) return;
-    ESP_LOGI(TAG, "%s", directive);
+    if (ces_add_source(directive, &group)) {
+        ESP_LOGI(TAG, "%s", directive);
+        str_copy(active, sizeof(active), directive);
+    } else {
+        ESP_LOGW(TAG, "Adding \"%s\" failed", directive);
+        if (!had_group || !ces_add_source(active, &group)) return;
+        ESP_LOGI(TAG, "Restored: %s", active);
+    }
 
     xSemaphoreTake(lock, portMAX_DELAY);
     g.have_group = true;

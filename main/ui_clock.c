@@ -50,6 +50,13 @@ extern volatile uint32_t clock_latency_us;
 #define COLOR_DATE_FG   COLOR_WHITE
 #define COLOR_SYNC_OK   COLOR_GREEN
 #define COLOR_SYNC_WAIT COLOR_ORANGE
+
+// chronyd keeps its leap status "Normal" while the sources are unreachable
+// (holdover), so the status line also turns orange once the last clock
+// update is older than four update intervals, and never sooner than
+// 1024 s, chronyd's default maximum polling interval.
+#define STATS_STALE_INTERVALS 4
+#define STATS_STALE_MIN_S     1024
 #define COLOR_STATS     COLOR_GRAY
 
 static int last_hour = -1;
@@ -57,7 +64,7 @@ static int last_min = -1;
 static int last_sec = -1;
 static int last_day = -1;
 static bool colon_visible = true;
-static bool last_synced_state = false;
+static bool last_sync_ok = false;
 // Snapshot for the status lines; too large for the main task's stack.
 static ces_status_t clock_status;
 static int last_stats_sec = -1;
@@ -123,7 +130,7 @@ static void reset_display_state(void) {
     last_sec = -1;
     last_day = -1;
     last_centisecond = -1;
-    last_synced_state = false;
+    last_sync_ok = false;
     last_stats_sec = -1;
     last_time_valid = false;
     last_line1[0] = '\0';
@@ -299,11 +306,20 @@ static void draw_ntp_stats(int sec) {
         // with the configured server that chronyd is trying
         snprintf(line1, sizeof(line1), "Not synchronised: %.60s", wifi_get_custom_ntp_server());
     }
-    // A sync-state flip recolors the line even where the text is unchanged.
-    bool line1_force = (synced_here != last_synced_state);
-    last_synced_state = synced_here;
+    bool sync_ok = synced_here;
+    if (synced_here) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        double age = (double)tv.tv_sec - (double)st->ref_time.tv_sec;
+        double stale = STATS_STALE_INTERVALS * st->last_update_interval;
+        if (stale < STATS_STALE_MIN_S) stale = STATS_STALE_MIN_S;
+        sync_ok = age <= stale;
+    }
+    // A color flip recolors the line even where the text is unchanged.
+    bool line1_force = (sync_ok != last_sync_ok);
+    last_sync_ok = sync_ok;
     draw_line_cached(STATS_Y, last_line1, sizeof(last_line1), line1,
-                     synced_here ? COLOR_SYNC_OK : COLOR_SYNC_WAIT, line1_force);
+                     sync_ok ? COLOR_SYNC_OK : COLOR_SYNC_WAIT, line1_force);
 
     if (sec == last_stats_sec) return;
     last_stats_sec = sec;
