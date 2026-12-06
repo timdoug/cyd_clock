@@ -120,6 +120,10 @@ const char *ces_version(void);
    options. */
 bool ces_valid_host(const char *host);
 
+/* 4 or 6 if a valid host (ces_valid_host()) is an IPv4 or IPv6 address,
+   parsed as chronyd parses a source's name; 0 for a host name. */
+int ces_address_family(const char *host);
+
 /* chronyc output, transcribed from chrony's client.c. Values are
    formatted as chronyc prints them; only the padding between a label and
    its value is left to the caller. */

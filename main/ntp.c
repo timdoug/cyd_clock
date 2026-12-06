@@ -152,6 +152,12 @@ bool ntp_valid_server(const char *server) {
 
 // One call for all three settings, so a change of several rebuilds the
 // source once.
+bool ntp_server_family_ok(const char *server, ntp_family_t family) {
+    int af = ces_address_family(server);
+    return !((af == 4 && family == NTP_FAMILY_IPV6) ||
+             (af == 6 && family == NTP_FAMILY_IPV4));
+}
+
 void ntp_set_config(const char *server, ntp_family_t family, bool nts) {
     if (!g.started) return;
     xSemaphoreTake(lock, portMAX_DELAY);

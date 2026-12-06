@@ -65,8 +65,10 @@ static uint32_t last_touch_time = 0;
 // Edits stay pending in these locals and are applied only on Back, if changed.
 static char custom_server[64] = {0};
 static int custom_server_len = 0;
-// Set when Enter is pressed on an unusable server name; the keyboard stays
-// up with the name in red until the next edit.
+// Set when Enter is pressed on an unusable server name (the keyboard stays
+// up with the name in red until the next edit), or when Back is pressed
+// with an IP address of the wrong family (red until the server or the
+// family changes).
 static bool server_invalid = false;
 static char kb_server_backup[64] = {0};
 static ntp_family_t ui_family = NTP_FAMILY_ANY;
@@ -277,6 +279,7 @@ ntp_result_t ui_ntp_update(void) {
                 if (preset_idx >= 0 && preset_idx < N_PRESETS) {
                     str_copy(custom_server, sizeof(custom_server), presets[preset_idx].host);
                     custom_server_len = strlen(custom_server);
+                    server_invalid = false;
                     ui_state = NTP_STATE_MAIN;
                     draw_main_screen();
                 }
@@ -288,6 +291,18 @@ ntp_result_t ui_ntp_update(void) {
     if (touched) {
         if (ui_state == NTP_STATE_MAIN) {
             if (ui_back_button_hit(&touch)) {
+                // An IP address of the other family than the toggle allows
+                // would fail to add in chronyd, which keeps the previous
+                // source while the settings said otherwise: keep the screen
+                // open, with the server in red, until either is changed.
+                const char *server = custom_server_len > 0 ? custom_server
+                                                           : wifi_get_custom_ntp_server();
+                if (!ntp_server_family_ok(server, ui_family)) {
+                    server_invalid = true;
+                    draw_server_field(false, true);
+                    ui_wait_for_touch_release();
+                    return NTP_RESULT_NONE;
+                }
                 apply_pending_settings();
                 return NTP_RESULT_BACK;
             }
@@ -303,6 +318,10 @@ ntp_result_t ui_ntp_update(void) {
                 touch.x >= FAMILY_TOGGLE_X && touch.x < FAMILY_TOGGLE_X + FAMILY_TOGGLE_W) {
                 ui_family = (ntp_family_t)((ui_family + 1) % 3);
                 draw_family_toggle();
+                if (server_invalid) {
+                    server_invalid = false;
+                    draw_server_field(false, true);
+                }
                 ui_wait_for_touch_release();  // one tap, one step
             } else if (touch.y >= NTS_TOGGLE_Y && touch.y < NTS_TOGGLE_Y + NTS_TOGGLE_H &&
                 touch.x >= NTS_TOGGLE_X && touch.x < NTS_TOGGLE_X + NTS_TOGGLE_W) {

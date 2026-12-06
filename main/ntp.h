@@ -25,6 +25,10 @@ void ntp_network_changed(bool up);
 // characters and length allowed in a chronyd "pool" directive).
 bool ntp_valid_server(const char *server);
 
+// False if `server` is an IP address of the other family than `family`
+// allows; chronyd fails to add such a source (NSR_InvalidAF).
+bool ntp_server_family_ok(const char *server, ntp_family_t family);
+
 // Apply server, family and NTS together (no-op before ntp_init()).
 void ntp_set_config(const char *server, ntp_family_t family, bool nts);
 

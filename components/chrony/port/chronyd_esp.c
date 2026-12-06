@@ -617,6 +617,19 @@ ces_version(void)
 
 /* ================================================== */
 
+int
+ces_address_family(const char *host)
+{
+  IPAddr ip;
+
+  if (!UTI_StringToIP(host, &ip))
+    return 0;
+
+  return ip.family == IPADDR_INET6 ? 6 : 4;
+}
+
+/* ================================================== */
+
 bool
 ces_clock_settled(void)
 {
