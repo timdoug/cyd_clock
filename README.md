@@ -250,7 +250,7 @@ cmp build/cyd_clock-esp32_2432s024.bin /tmp/rel/cyd_clock-esp32_2432s024.bin
 ```
 
 No output from `cmp` means the images match. This needs the ESP-IDF version
-that CI uses (currently v6.0.3).
+that CI uses (currently v6.1.1).
 
 Here's what goes into that:
 
@@ -306,7 +306,7 @@ background. Tap the clock to open settings; the BOOT button also toggles them.
 
 ## Building
 
-Install ESP-IDF v6.0.3, then:
+Install ESP-IDF v6.1.1, then:
 
 ```sh
 make setup      # once, after cloning
