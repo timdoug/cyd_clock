@@ -30,9 +30,10 @@ CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
 # Up to 4 addresses per family from one DNS answer, for chronyd's pool.
 CONFIG_LWIP_DNS_MAX_HOST_IP=4
 # chronyd opens a UDP socket per request to each source (a pool holds up to
-# 8 records while it confirms 4), a TCP socket per concurrent NTS-KE session,
-# and two loopback pairs that stand in for pipe() (port/chronyd_esp.c),
-# alongside OTA's HTTPS socket.
+# 8 records while it confirms 4), a TCP socket for the NTS-KE session (one
+# at a time, MAX_SESSIONS in port/tls_mbedtls.c), and two loopback pairs
+# that stand in for pipe() (port/chronyd_esp.c), alongside OTA's HTTPS
+# socket.
 CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_LWIP_CHECKSUM_CHECK_IP=y
 CONFIG_LWIP_CHECKSUM_CHECK_UDP=y
@@ -56,10 +57,11 @@ CONFIG_MBEDTLS_SSL_KEYING_MATERIAL_EXPORT=y
 # "nocerttimecheck 1" covers NTS-KE before the first clock update; OTA
 # refuses to start until the clock is set).
 CONFIG_MBEDTLS_HAVE_TIME_DATE=y
-# chronyd runs one NTS-KE session per NTS source, concurrently. With
-# dynamic buffers a session holds TLS record buffers only while a record is
-# in flight, not for its whole life (a session can wait up to 16 s on a
-# filtered port 4460), so concurrent sessions do not each pin ~20 KB.
+# With dynamic buffers a TLS session holds record buffers only while a
+# record is in flight, not for its whole life (an NTS-KE session can wait
+# up to 16 s on a filtered port 4460), so the ~20 KB is not pinned while
+# the session waits. chronyd runs one NTS-KE session at a time
+# (MAX_SESSIONS in port/tls_mbedtls.c), alongside OTA's HTTPS session.
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
 # The classic ESP32 has no hardware ECC, so an all-ECDSA chain (e.g.
 # Cloudflare's secp384r1) is verified in software and can race a KE server's
