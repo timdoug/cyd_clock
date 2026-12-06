@@ -40,6 +40,9 @@
 
 #include "sysincl.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "sys_esp32.h"
 #include "local.h"
 #include "localp.h"
@@ -104,6 +107,35 @@ static struct timespec Tdrift;
 
 /* ================================================== */
 
+/* adjtime() with an accurate remainder.  Since ESP-IDF v6.1,
+   esp_libc_timekeeping_adjtime_apply() records the remaining slew before
+   advancing the slew to the current time, so the remainder returned
+   includes the part applied since the last clock read, and that part
+   would be corrected twice.  A read-only call (delta NULL) advances the
+   slew under the SDK lock first.  The two calls take the lock separately,
+   and the slew advances by 1 us per 64 us of delay between them, so the
+   task runs them at the top priority: a preemption by a higher-priority
+   task (Wi-Fi, lwIP) would otherwise add 1/64 of its length to the
+   remainder.  Interrupts still run, for a few microseconds at most. */
+
+static int
+adjust_time(const struct timeval *delta, struct timeval *olddelta)
+{
+  struct timeval remaining;
+  UBaseType_t priority = uxTaskPriorityGet(NULL);
+  int r;
+
+  vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
+  r = PRV_AdjustTime(NULL, &remaining);
+  if (r >= 0)
+    r = PRV_AdjustTime(delta, olddelta);
+  vTaskPrioritySet(NULL, priority);
+
+  return r;
+}
+
+/* ================================================== */
+
 static void
 clock_initialise(void)
 {
@@ -121,7 +153,7 @@ clock_initialise(void)
   newadj.tv_sec = 0;
   newadj.tv_usec = 0;
 
-  if (PRV_AdjustTime(&newadj, &oldadj) < 0) {
+  if (adjust_time(&newadj, &oldadj) < 0) {
     LOG_FATAL("adjtime() failed");
   }
 }
@@ -164,7 +196,7 @@ start_adjust(void)
   adjustment_requested = UTI_TimevalToDouble(&newadj);
   rounding_error = adjust_required - adjustment_requested;
 
-  if (PRV_AdjustTime(&newadj, &oldadj) < 0) {
+  if (adjust_time(&newadj, &oldadj) < 0) {
     LOG_FATAL("adjtime() failed");
   }
 
@@ -193,7 +225,7 @@ stop_adjust(void)
   zeroadj.tv_sec = 0;
   zeroadj.tv_usec = 0;
 
-  if (PRV_AdjustTime(&zeroadj, &remadj) < 0) {
+  if (adjust_time(&zeroadj, &remadj) < 0) {
     LOG_FATAL("adjtime() failed");
   }
 
