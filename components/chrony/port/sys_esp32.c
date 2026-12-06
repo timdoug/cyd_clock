@@ -301,15 +301,56 @@ read_frequency(void)
 
 /* ================================================== */
 
+/* ESP-IDF's adjtime() slews at 1/64 (esp_libc timekeeping.c) */
+#define SLEW_RATE (1.0 / 64.0)
+
+/* Slew applied by time t by the adjtime() call that start_adjust() made at
+   start, for an adjustment of requested seconds */
+
+static double
+slew_applied(const struct timespec *start, double requested, const struct timespec *t)
+{
+  double max = UTI_DiffTimespecsToDouble(t, start) * SLEW_RATE;
+
+  if (max <= 0.0)
+    return 0.0;
+  return requested > 0.0 ? MIN(requested, max) : MAX(requested, -max);
+}
+
+/* ================================================== */
+
+/* stop_adjust() gives the correction for the current instant, but the
+   correction is wanted for raw, which can be earlier (a timestamp taken
+   before a preemption).  The clock gains the drift and the slew applied
+   between the two, so those are taken back out:
+   corr(raw) = corr(now) + freq * (now - raw) + S(now) - S(raw), with S the
+   slew applied since the last start_adjust().  For a raw from before that
+   start_adjust(), the slew history is not kept, and the most the slew
+   could have moved the clock over the gap is reported as error. */
+
 static void
 get_offset_correction(struct timespec *raw,
                       double *corr, double *err)
 {
+  struct timespec slew_start = T0;
+  double slew_requested = adjustment_requested, since_raw, unknown = 0.0;
+
   stop_adjust();
+
+  /* stop_adjust() set T0 to the instant of the correction */
   *corr = -offset_register;
+  since_raw = UTI_DiffTimespecsToDouble(&T0, raw);
+  if (since_raw > 0.0) {
+    *corr += current_freq * since_raw +
+             slew_applied(&slew_start, slew_requested, &T0) -
+             slew_applied(&slew_start, slew_requested, raw);
+    unknown = MAX(0.0, UTI_DiffTimespecsToDouble(&slew_start, raw)) * SLEW_RATE;
+  }
+
   start_adjust();
+
   if (err)
-    *err = 0.0;
+    *err = unknown;
 }
 
 /* ================================================== */
