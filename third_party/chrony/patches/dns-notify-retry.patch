@@ -1,0 +1,29 @@
+DNS: retry the resolver's completion notification
+
+The resolver thread reports a finished lookup by writing one byte to a
+pipe and ignored a failed write.  On ESP-IDF the pipe is a pair of
+loopback UDP sockets (components/chrony/port/chronyd_esp.c), and the
+write fails when lwIP is out of buffers.  A lost notification left the
+lookup in progress for good, and every later lookup waited behind it.
+A failed write is now retried every 10 ms.
+
+Applied to src/ by "make update-chrony".
+
+diff --git a/nameserv_async.c b/nameserv_async.c
+--- a/nameserv_async.c
++++ b/nameserv_async.c
+@@ -64,9 +64,11 @@
+   inst->status = PRV_Name2IPAddress(inst->name, inst->addresses, DNS_MAX_ADDRESSES);
+   pthread_mutex_unlock(&privops_lock);
+ 
+-  /* Notify the main thread that the result is ready */
+-  if (write(inst->pipe[1], "", 1) < 0)
+-    ;
++  /* Notify the main thread that the result is ready.  A lost notification
++     would leave the resolving in progress for good, so a failed write is
++     retried. */
++  while (write(inst->pipe[1], "", 1) < 0)
++    usleep(10000);
+ 
+   return NULL;
+ }

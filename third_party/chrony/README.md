@@ -4,6 +4,9 @@ chronyd, the NTP implementation of the chrony project, vendored in `src/`
 and built for ESP-IDF by `components/chrony`. `src/` is the upstream export
 plus the patches in `patches/`:
 
+- `dns-notify-retry.patch`: the resolver thread retries its completion
+  notification. The pipe is a loopback UDP pair here, whose write fails when
+  lwIP is out of buffers, and a lost notification blocked every later lookup.
 - `nts-min-cookies.patch`: every NTS request asks for at least four cookies.
   The NTS servers of PTB and BEV drop requests too small for a response with
   four cookies, so with stock chronyd they answer one request in four.

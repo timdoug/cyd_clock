@@ -64,9 +64,11 @@ start_resolving(void *anything)
   inst->status = PRV_Name2IPAddress(inst->name, inst->addresses, DNS_MAX_ADDRESSES);
   pthread_mutex_unlock(&privops_lock);
 
-  /* Notify the main thread that the result is ready */
-  if (write(inst->pipe[1], "", 1) < 0)
-    ;
+  /* Notify the main thread that the result is ready.  A lost notification
+     would leave the resolving in progress for good, so a failed write is
+     retried. */
+  while (write(inst->pipe[1], "", 1) < 0)
+    usleep(10000);
 
   return NULL;
 }
