@@ -151,8 +151,10 @@ store_pin(const char *host, const unsigned char *der, size_t der_length)
   struct Pin *pin = NULL;
   int i;
 
-  if (der_length == 0 || der_length > PIN_MAX_DER)
+  if (der_length == 0 || der_length > PIN_MAX_DER) {
+    DEBUG_LOG("Certificate of %s not pinned (%d bytes)", host, (int)der_length);
     return;
+  }
 
   /* Replace an existing pin for the host, else take a free slot, else
      evict the oldest */
@@ -625,19 +627,27 @@ TLS_DoHandshake(TLS_Instance inst)
      pin comment above) closes this one during a bundle-verified handshake
      or just after it: such a handshake measures 2.0-2.05 s against
      Cloudflare's close at about 2 s, so the request would get no response.
-     The certificate is pinned by now, but reporting success would make
-     chronyd send the request and, when the connection closes before the
-     response, back off for 2^NKE_RETRY_FACTOR2_TLS seconds (about 17
+     The certificate is normally pinned by now, but reporting success would
+     make chronyd send the request and, when the connection closes before
+     the response, back off for 2^NKE_RETRY_FACTOR2_TLS seconds (about 17
      minutes).  Reporting the close makes it retry with the short interval
      it uses for a handshake that the other end closed (16 s), and the retry
      uses the pin (about 0.8 s).  A handshake longer than
      MAX_UNPINNED_HANDSHAKE leaves too little of a 2 s window for the
-     request and response, so it is reported the same way. */
+     request and response, so it is reported the same way - but only when
+     a pin was stored.  store_pin() skips a leaf certificate larger than
+     PIN_MAX_DER, and the retry of a server with such a certificate is
+     again unpinned and slow, so forcing it would repeat every 16 s
+     indefinitely; the request is sent instead. */
   duration = mono_now() - inst->handshake_start;
-  if (!inst->pinned && (duration > MAX_UNPINNED_HANDSHAKE || peer_closed(inst))) {
-    LOG(LOGS_INFO, "Handshake with %s took %.1f s, retrying with the pinned certificate",
-        inst->label, duration);
-    return TLS_CLOSED;
+  if (!inst->pinned) {
+    int have_pin = find_pin(inst->server_name) != NULL;
+
+    if (peer_closed(inst) || (have_pin && duration > MAX_UNPINNED_HANDSHAKE)) {
+      LOG(LOGS_INFO, "Handshake with %s took %.1f s, retrying%s", inst->label, duration,
+          have_pin ? " with the pinned certificate" : "");
+      return TLS_CLOSED;
+    }
   }
 
   return TLS_SUCCESS;
