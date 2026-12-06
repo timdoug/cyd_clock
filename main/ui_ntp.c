@@ -51,7 +51,7 @@ static const char *keyboard_rows[] = {
     "1234567890",
     "qwertyuiop",
     "asdfghjkl.",
-    "zxcvbnm-_",
+    "zxcvbnm-_:",   // ':' for IPv6 addresses
 };
 
 typedef enum {
