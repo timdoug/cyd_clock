@@ -252,14 +252,21 @@ static int
 apply_step_offset(double offset)
 {
   struct timespec old_time, new_time, T1;
+  UBaseType_t priority;
+  int r;
 
   stop_adjust();
 
+  /* A preemption between the read and the set would leave the clock
+     behind by its length; see adjust_time() */
+  priority = uxTaskPriorityGet(NULL);
+  vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
   LCL_ReadRawTime(&old_time);
-
   UTI_AddDoubleToTimespec(&old_time, -offset, &new_time);
+  r = PRV_SetTime(CLOCK_REALTIME, &new_time);
+  vTaskPrioritySet(NULL, priority);
 
-  if (PRV_SetTime(CLOCK_REALTIME, &new_time) < 0) {
+  if (r < 0) {
     DEBUG_LOG("clock_settime() failed");
     return 0;
   }
