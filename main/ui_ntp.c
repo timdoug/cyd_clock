@@ -65,6 +65,9 @@ static uint32_t last_touch_time = 0;
 // Edits stay pending in these locals and are applied only on Back, if changed.
 static char custom_server[64] = {0};
 static int custom_server_len = 0;
+// Set when Enter is pressed on an unusable server name; the keyboard stays
+// up with the name in red until the next edit.
+static bool server_invalid = false;
 static char kb_server_backup[64] = {0};
 static ntp_family_t ui_family = NTP_FAMILY_ANY;
 static bool ui_nts = false;
@@ -140,7 +143,8 @@ static void draw_server_field(bool show_cursor, bool show_chevron) {
     int max_chars = show_chevron ? SERVER_TEXT_CHARS - 2 : SERVER_TEXT_CHARS;
     ui_draw_text_field(SERVER_BOX_X, SERVER_BOX_Y, SERVER_BOX_W, SERVER_BOX_H,
                        SERVER_TEXT_X, SERVER_TEXT_Y, custom_server, custom_server_len,
-                       max_chars, show_cursor, COLOR_WHITE, COLOR_CYAN, COLOR_DARKGRAY);
+                       max_chars, show_cursor, server_invalid ? COLOR_RED : COLOR_WHITE,
+                       COLOR_CYAN, COLOR_DARKGRAY);
 
     if (show_chevron) {
         display_string(DISPLAY_WIDTH - 30, SERVER_TEXT_Y, ">", COLOR_WHITE, COLOR_DARKGRAY);
@@ -224,6 +228,7 @@ void ui_ntp_init(void) {
     ESP_LOGI(TAG, "Initializing NTP settings UI");
     last_touch_time = 0;
     ui_state = NTP_STATE_MAIN;
+    server_invalid = false;
 
     str_copy(custom_server, sizeof(custom_server), wifi_get_custom_ntp_server());
     custom_server_len = strlen(custom_server);
@@ -237,7 +242,7 @@ void ui_ntp_init(void) {
 // Apply (and persist) only the settings that changed - applying one is what
 // triggers the engine resync, so unchanged settings leave the clock alone.
 static void apply_pending_settings(void) {
-    if (custom_server_len > 0 &&
+    if (custom_server_len > 0 && ntp_valid_server(custom_server) &&
         strcmp(custom_server, wifi_get_custom_ntp_server()) != 0) {
         wifi_set_custom_ntp_server(custom_server);
         nvs_config_set_custom_ntp_server(custom_server);
@@ -317,6 +322,7 @@ ntp_result_t ui_ntp_update(void) {
             char key = get_key_at(touch.x, touch.y);
 
             if (key == VKEY_ESCAPE) {
+                server_invalid = false;
                 str_copy(custom_server, sizeof(custom_server), kb_server_backup);
                 custom_server_len = strlen(custom_server);
                 ui_state = NTP_STATE_MAIN;
@@ -325,20 +331,37 @@ ntp_result_t ui_ntp_update(void) {
                 // again and commit the settings being edited.
                 ui_wait_for_touch_release();
             } else if (key == VKEY_ENTER) {
-                // Empty entry keeps the prior value; otherwise it stays pending.
+                // Spaces around the name are dropped. Empty entry keeps the
+                // prior value; an unusable name keeps the keyboard up for
+                // correction; otherwise the name stays pending until Back.
+                int start = 0;
+                while (custom_server[start] == ' ') start++;
+                while (custom_server_len > start && custom_server[custom_server_len - 1] == ' ') {
+                    custom_server_len--;
+                }
+                custom_server_len -= start;
+                memmove(custom_server, custom_server + start, (size_t)custom_server_len);
+                custom_server[custom_server_len] = '\0';
                 if (custom_server_len == 0) {
                     str_copy(custom_server, sizeof(custom_server), kb_server_backup);
                     custom_server_len = strlen(custom_server);
+                } else if (!ntp_valid_server(custom_server)) {
+                    server_invalid = true;
+                    draw_server_field(true, false);
+                    ui_wait_for_touch_release();  // one tap, one check
+                    return NTP_RESULT_NONE;
                 }
                 ui_state = NTP_STATE_MAIN;
                 draw_main_screen();
             } else if (key == VKEY_BACKSPACE) {
+                server_invalid = false;
                 if (custom_server_len > 0) {
                     custom_server_len--;
                     custom_server[custom_server_len] = '\0';
                     draw_server_field(true, false);
                 }
             } else if (key >= ' ' && key <= '~' && custom_server_len < (int)(sizeof(custom_server) - 1)) {
+                server_invalid = false;
                 custom_server[custom_server_len++] = key;
                 custom_server[custom_server_len] = '\0';
                 draw_server_field(true, false);

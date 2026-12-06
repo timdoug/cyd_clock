@@ -48,17 +48,22 @@ static void apply_config(void) {
     str_copy(server, sizeof(server), g.server);
     family = g.family;
     nts = g.nts;
+    xSemaphoreGive(lock);
+
+    // Checked before the working source is removed, so an unusable name
+    // leaves time sync on the current source.
+    if (!ces_valid_host(server)) {
+        ESP_LOGW(TAG, "Not a host name or address: \"%s\"", server);
+        return;
+    }
+
+    xSemaphoreTake(lock, portMAX_DELAY);
     had_group = g.have_group;
     old_group = g.group;
     g.have_group = false;
     xSemaphoreGive(lock);
 
     if (had_group) ces_remove_source(old_group);
-
-    if (!ces_valid_host(server)) {
-        ESP_LOGW(TAG, "Not a host name or address: \"%s\"", server);
-        return;
-    }
 
     char directive[128], maxsources[16] = "";
     if (nts) snprintf(maxsources, sizeof(maxsources), " maxsources %d", NTS_MAX_SOURCES);
@@ -126,6 +131,10 @@ void ntp_network_changed(bool up) {
     g.network_up = up;
     request(&g.network_pending);
     xSemaphoreGive(lock);
+}
+
+bool ntp_valid_server(const char *server) {
+    return ces_valid_host(server);
 }
 
 void ntp_set_server(const char *server) {
