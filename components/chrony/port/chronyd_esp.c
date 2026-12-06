@@ -133,7 +133,10 @@ static atomic_int initialised;
 
 static SemaphoreHandle_t command_lock;
 static SemaphoreHandle_t command_done;
-static Command *pending_command;
+/* Written by run_command() and read by the chronyd task both from the
+   wake datagram's handler and from status_timeout(), which has no
+   ordering through the datagram */
+static Command *_Atomic pending_command;
 static int wake_fds[2];
 
 static portMUX_TYPE status_mux = portMUX_INITIALIZER_UNLOCKED;
