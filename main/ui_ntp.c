@@ -239,22 +239,22 @@ void ui_ntp_init(void) {
     draw_main_screen();
 }
 
-// Apply (and persist) only the settings that changed - applying one is what
-// triggers the engine resync, so unchanged settings leave the clock alone.
+// Apply (and persist) only the settings that changed - a change is what
+// rebuilds chronyd's source, so unchanged settings leave the clock alone.
+// The changes are applied in one call, so changing several (server and
+// NTS, say) rebuilds the source once instead of once per setting, each
+// with its own NTS-KE.
 static void apply_pending_settings(void) {
-    if (custom_server_len > 0 && ntp_valid_server(custom_server) &&
-        strcmp(custom_server, wifi_get_custom_ntp_server()) != 0) {
-        wifi_set_custom_ntp_server(custom_server);
-        nvs_config_set_custom_ntp_server(custom_server);
-    }
-    if (ui_family != wifi_get_ntp_family()) {
-        wifi_set_ntp_family(ui_family);
-        nvs_config_set_ntp_family((uint8_t)ui_family);
-    }
-    if (ui_nts != wifi_get_nts()) {
-        wifi_set_nts(ui_nts);
-        nvs_config_set_nts(ui_nts);
-    }
+    bool server_changed = custom_server_len > 0 && ntp_valid_server(custom_server) &&
+                          strcmp(custom_server, wifi_get_custom_ntp_server()) != 0;
+    bool family_changed = ui_family != wifi_get_ntp_family();
+    bool nts_changed = ui_nts != wifi_get_nts();
+    if (!server_changed && !family_changed && !nts_changed) return;
+
+    if (server_changed) nvs_config_set_custom_ntp_server(custom_server);
+    if (family_changed) nvs_config_set_ntp_family((uint8_t)ui_family);
+    if (nts_changed) nvs_config_set_nts(ui_nts);
+    wifi_set_ntp_config(server_changed ? custom_server : NULL, ui_family, ui_nts);
 }
 
 ntp_result_t ui_ntp_update(void) {

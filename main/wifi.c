@@ -496,9 +496,7 @@ void wifi_start_ntp(void) {
     ESP_LOGI(TAG, "Starting NTP (server: %s)", server);
 
     if (ntp_cfg.started) {
-        ntp_set_server(server);
-        ntp_set_family(ntp_cfg.family);
-        ntp_set_nts(ntp_cfg.nts);
+        ntp_set_config(server, ntp_cfg.family, ntp_cfg.nts);
     } else {
         ntp_init(server, ntp_cfg.family, ntp_cfg.nts);
         ntp_cfg.started = true;
@@ -517,27 +515,19 @@ const char *wifi_get_custom_ntp_server(void) {
     return ntp_cfg.custom_server[0] ? ntp_cfg.custom_server : DEFAULT_NTP_SERVER;
 }
 
-void wifi_set_custom_ntp_server(const char *server) {
-    str_copy(ntp_cfg.custom_server, sizeof(ntp_cfg.custom_server), server);
-    if (ntp_cfg.started) ntp_set_server(wifi_get_custom_ntp_server());
+void wifi_set_ntp_config(const char *server, ntp_family_t family, bool nts) {
+    if (server) str_copy(ntp_cfg.custom_server, sizeof(ntp_cfg.custom_server), server);
+    ntp_cfg.family = family;
+    ntp_cfg.nts = nts;
+    if (ntp_cfg.started) ntp_set_config(wifi_get_custom_ntp_server(), family, nts);
 }
 
 ntp_family_t wifi_get_ntp_family(void) {
     return ntp_cfg.family;
 }
 
-void wifi_set_ntp_family(ntp_family_t family) {
-    ntp_cfg.family = family;
-    if (ntp_cfg.started) ntp_set_family(family);
-}
-
 bool wifi_get_nts(void) {
     return ntp_cfg.nts;
-}
-
-void wifi_set_nts(bool nts) {
-    ntp_cfg.nts = nts;
-    if (ntp_cfg.started) ntp_set_nts(nts);
 }
 
 void wifi_get_ip_str(char *buf, size_t len) {

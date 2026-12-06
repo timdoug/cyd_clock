@@ -150,31 +150,14 @@ bool ntp_valid_server(const char *server) {
     return ces_valid_host(server);
 }
 
-void ntp_set_server(const char *server) {
+// One call for all three settings, so a change of several rebuilds the
+// source once.
+void ntp_set_config(const char *server, ntp_family_t family, bool nts) {
     if (!g.started) return;
     xSemaphoreTake(lock, portMAX_DELAY);
-    bool changed = strcmp(g.server, server) != 0;
-    if (changed) {
+    if (strcmp(g.server, server) != 0 || g.family != family || g.nts != nts) {
         str_copy(g.server, sizeof(g.server), server);
-        request(&g.config_pending);
-    }
-    xSemaphoreGive(lock);
-}
-
-void ntp_set_family(ntp_family_t family) {
-    if (!g.started) return;
-    xSemaphoreTake(lock, portMAX_DELAY);
-    if (g.family != family) {
         g.family = family;
-        request(&g.config_pending);
-    }
-    xSemaphoreGive(lock);
-}
-
-void ntp_set_nts(bool nts) {
-    if (!g.started) return;
-    xSemaphoreTake(lock, portMAX_DELAY);
-    if (g.nts != nts) {
         g.nts = nts;
         request(&g.config_pending);
     }

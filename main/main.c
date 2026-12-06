@@ -254,17 +254,17 @@ void app_main(void) {
     wifi_set_timezone(stored_tz);
 
     char custom_ntp[MAX_NTP_SERVER_LEN];
-    if (nvs_config_get_custom_ntp_server(custom_ntp)) {
-        wifi_set_custom_ntp_server(custom_ntp);
+    bool have_custom_ntp = nvs_config_get_custom_ntp_server(custom_ntp);
+    ntp_family_t family = wifi_get_ntp_family();
+    uint8_t stored_family;
+    if (nvs_config_get_ntp_family(&stored_family) && stored_family <= NTP_FAMILY_IPV6) {
+        family = (ntp_family_t)stored_family;
     }
-    uint8_t ntp_family;
-    if (nvs_config_get_ntp_family(&ntp_family) && ntp_family <= NTP_FAMILY_IPV6) {
-        wifi_set_ntp_family((ntp_family_t)ntp_family);
+    bool nts = wifi_get_nts(), stored_nts;
+    if (nvs_config_get_nts(&stored_nts)) {
+        nts = stored_nts;
     }
-    bool nts;
-    if (nvs_config_get_nts(&nts)) {
-        wifi_set_nts(nts);
-    }
+    wifi_set_ntp_config(have_custom_ntp ? custom_ntp : NULL, family, nts);
 
     if (nvs_config_get_wifi(stored_ssid, stored_password)) {
         try_connect_stored_credentials();

@@ -39,7 +39,10 @@ void wifi_poll_reconnect(void);
 void wifi_start_ntp(void);
 
 const char *wifi_get_custom_ntp_server(void);
-void wifi_set_custom_ntp_server(const char *server);
+
+// Set the NTP server (NULL keeps the current one), family and NTS
+// together; once NTP has started, the source is rebuilt once.
+void wifi_set_ntp_config(const char *server, ntp_family_t family, bool nts);
 
 void wifi_set_timezone(const char *tz);
 
@@ -48,10 +51,8 @@ void wifi_get_ip_str(char *buf, size_t len);
 void wifi_get_ip6_str(char *buf, size_t len);
 
 ntp_family_t wifi_get_ntp_family(void);
-void wifi_set_ntp_family(ntp_family_t family);
 
 bool wifi_get_nts(void);
-void wifi_set_nts(bool nts);
 
 int8_t wifi_get_rssi(void);
 

@@ -25,8 +25,7 @@ void ntp_network_changed(bool up);
 // characters and length allowed in a chronyd "pool" directive).
 bool ntp_valid_server(const char *server);
 
-void ntp_set_server(const char *server);
-void ntp_set_family(ntp_family_t family);
-void ntp_set_nts(bool nts);
+// Apply server, family and NTS together (no-op before ntp_init()).
+void ntp_set_config(const char *server, ntp_family_t family, bool nts);
 
 #endif
