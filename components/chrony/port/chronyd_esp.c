@@ -598,9 +598,24 @@ ces_valid_host(const char *host)
   }
 
   /* A colon belongs only in an IPv6 address; "host:port" would otherwise
-     pass and fail later as an unresolvable name */
-  if (strchr(host, ':') && !UTI_IsStringIP(host))
-    return false;
+     pass and fail later as an unresolvable name.  lwIP's inet_pton()
+     checks the number of groups but stops at the first character outside
+     an address and still succeeds ("2001:db8::1xyz" parses as
+     2001:db8::1), and it does not limit a group's length, so those two
+     rules are checked here.  IPv4-mapped forms (a dotted tail) are not
+     accepted. */
+  if (strchr(host, ':')) {
+    size_t group = 0;
+
+    for (p = host; *p; p++) {
+      if (*p == ':')
+        group = 0;
+      else if (!isxdigit((unsigned char)*p) || ++group > 4)
+        return false;
+    }
+    if (!UTI_IsStringIP(host))
+      return false;
+  }
 
   return true;
 }
