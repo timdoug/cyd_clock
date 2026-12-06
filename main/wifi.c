@@ -175,8 +175,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 if (rc < WIFI_MAX_RETRY) retry_count = rc + 1;
                 portEXIT_CRITICAL(&wifi_state_lock);
                 if (rc < WIFI_MAX_RETRY) {
-                    esp_wifi_connect();
                     ESP_LOGI(TAG, "Retrying connection (%d/%d)", rc + 1, WIFI_MAX_RETRY);
+                    // An immediate failure starts no attempt, so no further
+                    // DISCONNECTED event would follow: hand it to the
+                    // backoff scheduler.
+                    if (esp_wifi_connect() != ESP_OK) schedule_reconnect();
                 } else {
                     xEventGroupSetBits(wifi_event_group, WIFI_FAIL_BIT);
                     schedule_reconnect();
@@ -429,7 +432,10 @@ static esp_err_t wifi_begin_connect(const char *ssid, const char *password) {
 
     err = esp_wifi_connect();
     if (err != ESP_OK) {
+        // The new config is in place, so the backoff scheduler retries
+        // with it; no DISCONNECTED event follows a call that failed.
         ESP_LOGE(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+        schedule_reconnect();
     }
     return err;
 }
