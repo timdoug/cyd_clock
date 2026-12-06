@@ -123,11 +123,15 @@ static int64_t pps_pair(int64_t *mono) {
 // Spin to the esp_timer instant `edge`, raise the header pin, and return
 // the esp_timer instant of the write. In IRAM, with the register written
 // directly, so no flash cache miss can delay the edge (noinline keeps it
-// out of the flash-resident caller). Called with
-// interrupts masked.
+// out of the flash-resident caller). Called with interrupts masked.
+// Returns -1 without raising the pin if `edge` is more than
+// PPS_LATE_FIRE_US past: the caller's lateness check runs before the
+// masking, so an interrupt or preemption between the two can make the
+// edge late.
 static int64_t IRAM_ATTR __attribute__((noinline)) pps_fire(int64_t edge) {
     int64_t t0;
     while ((t0 = esp_timer_get_time()) < edge) { }
+    if (t0 - edge > PPS_LATE_FIRE_US) return -1;
     gpio_ll_set_level(&GPIO, PPS_OUT_PIN, 1);
     return (t0 + esp_timer_get_time()) / 2;
 }
@@ -196,8 +200,16 @@ static void pps_task(void *arg) {
         // latch are atomic against a mid-pulse zeroing): if the user just
         // zeroed brightness, skip the duty latch so the LED stays dark now
         // instead of relighting for the rest of the pulse.
-        if (b && pps_brightness) ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+        if (fired >= 0 && b && pps_brightness) {
+            ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+        }
         portEXIT_CRITICAL(&pps_spin_lock);
+        if (fired < 0) {
+#if PPS_EDGE_LOG
+            ESP_LOGI(TAG, "edge %lld skipped, late", (long long)(target / 1000000));
+#endif
+            continue;
+        }
 
 #if PPS_EDGE_LOG
         // The slew extrapolation over the few us back to the edge is
