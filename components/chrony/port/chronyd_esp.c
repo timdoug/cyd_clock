@@ -597,6 +597,11 @@ ces_valid_host(const char *host)
       return false;
   }
 
+  /* A colon belongs only in an IPv6 address; "host:port" would otherwise
+     pass and fail later as an unresolvable name */
+  if (strchr(host, ':') && !UTI_IsStringIP(host))
+    return false;
+
   return true;
 }
 

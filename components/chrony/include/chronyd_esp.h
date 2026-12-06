@@ -109,8 +109,8 @@ void ces_get_status(ces_status_t *out);
 const char *ces_version(void);
 
 /* Name validation for ces_add_source() callers: true if the string is a
-   plain host name or address (letters, digits, '.', '-', ':', '_'), so it
-   cannot inject further directive options. */
+   plain host name or address (letters, digits, '.', '-', '_', and ':' only
+   in an IPv6 address), so it cannot inject further directive options. */
 bool ces_valid_host(const char *host);
 
 /* chronyc output, transcribed from chrony's client.c. Values are
