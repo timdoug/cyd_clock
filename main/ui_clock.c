@@ -288,7 +288,7 @@ static void draw_ntp_stats(int sec) {
     ces_status_t *st = &clock_status;
     ces_get_status(st);
 
-    bool synced_here = st->leap_status != CES_LEAP_UNSYNCHRONISED;
+    bool synced_here = st->running && st->leap_status != CES_LEAP_UNSYNCHRONISED;
     char line1[80];
     if (synced_here) {
         snprintf(line1, sizeof(line1), "%.60s  Stratum %d", st->ref_name, st->stratum);

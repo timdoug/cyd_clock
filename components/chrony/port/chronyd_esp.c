@@ -600,6 +600,11 @@ ces_get_status(ces_status_t *out)
   taskENTER_CRITICAL(&status_mux);
   *out = status;
   taskEXIT_CRITICAL(&status_mux);
+
+  /* Before chronyd publishes its first snapshot, the zeroed leap status
+     would read as CES_LEAP_NORMAL */
+  if (!out->running)
+    out->leap_status = CES_LEAP_UNSYNCHRONISED;
 }
 
 /* ================================================== */
