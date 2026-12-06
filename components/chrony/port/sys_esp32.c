@@ -29,10 +29,10 @@
 
   ESP-IDF's system clock has no frequency control. Its adjtime() slews a
   pending offset at a fixed rate of 1/64 (15625 ppm) and reports the
-  unapplied remainder, matching BSD semantics. As on older macOS, the
-  frequency is emulated: a periodic timeout passes the drift accrued since
-  the previous adjustment to adjtime(), and the interval shrinks as the
-  estimated error falls.
+  unapplied remainder, matching BSD semantics. The frequency is emulated
+  in the sys_macosx.c way: a periodic timeout passes the drift accrued
+  since the previous adjustment to adjtime(). The interval here is a
+  constant 0.5 s (see DRIFT_REMOVAL_INTERVAL).
 
   */
 
@@ -73,37 +73,27 @@ static double current_freq;
 
 static double adjustment_requested;
 
-/* Interval in seconds between adjustments to cancel systematic drift */
+/* Interval in seconds between adjustments to cancel systematic drift.
 
-#define DRIFT_REMOVAL_INTERVAL (4.0)
-#define DRIFT_REMOVAL_INTERVAL_MIN (0.5)
+   start_adjust() sets the clock ahead of the drift expected over the rest
+   of the interval, (interval - elapsed) / 2 * frequency, so the error
+   averages zero over an interval.  start_adjust() also runs on every
+   cooked time read (get_offset_correction()), which the scheduler makes
+   after each wake, at least once a second.  The clock read by the rest
+   of the firmware therefore carries that term as a ramp from
+   interval / 2 * frequency down to zero.  sys_macosx.c scales the
+   interval with the estimated error, up to minutes, to save adjtime()
+   calls; at 5 ppm and 64 s the ramp reached 160 us.  A constant 0.5 s
+   interval bounds it to 1.25 us at 5 ppm (125 us at chronyd's 500 ppm
+   maximum), at the cost of two wakes a second. */
 
-/* Upper bound on the interval (not in sys_macosx.c). The interval follows
-   the estimated error, which right after the first update from a clock
-   that started in 1970 is enormous; the predicted-error term
-   (interval / 2 * frequency) then reached 10^5 s, which adjtime()
-   rejects. At chronyd's maximum frequency (500 ppm), 64 s bounds that
-   term to 16 ms. */
-#define DRIFT_REMOVAL_INTERVAL_MAX (64.0)
+#define DRIFT_REMOVAL_INTERVAL (0.5)
 
 /* ESP-IDF's adjtime() fails with EINVAL above INT_MAX / 1000000 - 1
    seconds (esp_libc time.c) */
 #define MAX_ADJTIME (2000.0)
 
-/* If current_drift_removal_interval / drift_removal_interval exceeds this
-   ratio, then restart the drift removal timer */
-
-#define DRIFT_REMOVAL_RESTART_RATIO (8.0)
-
-static double drift_removal_interval;
-static double current_drift_removal_interval;
 static struct timespec Tdrift;
-
-/* weighting applied to error in calculating drift_removal_interval */
-#define ERROR_WEIGHT (0.5)
-
-/* minimum resolution of current_frequency */
-#define FREQUENCY_RES (1.0e-9)
 
 /* ================================================== */
 
@@ -144,8 +134,6 @@ clock_initialise(void)
   offset_register = 0.0;
   adjustment_requested = 0.0;
   current_freq = 0.0;
-  drift_removal_interval = DRIFT_REMOVAL_INTERVAL;
-  current_drift_removal_interval = DRIFT_REMOVAL_INTERVAL;
 
   LCL_ReadRawTime(&T0);
   Tdrift = T0;
@@ -179,14 +167,13 @@ start_adjust(void)
   drift_removal_elapsed = UTI_DiffTimespecsToDouble(&T1, &Tdrift);
 
   /* To allow for the clock being stepped either forward or backwards, clamp
-     the elapsed time to bounds [ 0.0, current_drift_removal_interval ] */
-  drift_removal_elapsed = MIN(MAX(0.0, drift_removal_elapsed), current_drift_removal_interval);
+     the elapsed time to bounds [ 0.0, DRIFT_REMOVAL_INTERVAL ] */
+  drift_removal_elapsed = MIN(MAX(0.0, drift_removal_elapsed), DRIFT_REMOVAL_INTERVAL);
 
-  predicted_error = (current_drift_removal_interval - drift_removal_elapsed) / 2.0 * current_freq;
+  predicted_error = (DRIFT_REMOVAL_INTERVAL - drift_removal_elapsed) / 2.0 * current_freq;
 
-  DEBUG_LOG("drift_removal_elapsed: %.3f current_drift_removal_interval: %.3f predicted_error: %.3f",
-            1.0e6 * drift_removal_elapsed, 1.0e6 * current_drift_removal_interval,
-            1.0e6 * predicted_error);
+  DEBUG_LOG("drift_removal_elapsed: %.3f predicted_error: %.3f",
+            1.0e6 * drift_removal_elapsed, 1.0e6 * predicted_error);
 
   adjust_required = - (accrued_error + offset_register + predicted_error);
 
@@ -338,39 +325,9 @@ drift_removal_timeout(SCH_ArbitraryArgument not_used)
 
   LCL_ReadRawTime(&Tdrift);
 
-  current_drift_removal_interval = drift_removal_interval;
-
   start_adjust();
 
-  drift_removal_id = SCH_AddTimeoutByDelay(drift_removal_interval, drift_removal_timeout, NULL);
-}
-
-/* ================================================== */
-
-/* use est_error to calculate the drift_removal_interval */
-
-static void
-set_sync_status(int synchronised, double est_error, double max_error)
-{
-  double interval;
-
-  if (!synchronised) {
-    drift_removal_interval = CLAMP(DRIFT_REMOVAL_INTERVAL, drift_removal_interval,
-                                   DRIFT_REMOVAL_INTERVAL_MAX);
-  } else {
-    interval = ERROR_WEIGHT * est_error / (fabs(current_freq) + FREQUENCY_RES);
-    drift_removal_interval = CLAMP(DRIFT_REMOVAL_INTERVAL_MIN, interval,
-                                   DRIFT_REMOVAL_INTERVAL_MAX);
-
-    DEBUG_LOG("est_error: %.3f current_freq: %.3f est drift_removal_interval: %.3f act drift_removal_interval: %.3f",
-                est_error * 1.0e6, current_freq * 1.0e6, interval, drift_removal_interval);
-  }
-
-  if (current_drift_removal_interval / drift_removal_interval > DRIFT_REMOVAL_RESTART_RATIO) {
-    /* recover from a large est_error by resetting the timer */
-    SCH_RemoveTimeout(drift_removal_id);
-    drift_removal_timeout(NULL);
-  }
+  drift_removal_id = SCH_AddTimeoutByDelay(DRIFT_REMOVAL_INTERVAL, drift_removal_timeout, NULL);
 }
 
 /* ================================================== */
@@ -383,9 +340,9 @@ SYS_ESP32_Initialise(void)
   lcl_RegisterSystemDrivers(read_frequency, set_frequency,
                             accrue_offset, apply_step_offset,
                             get_offset_correction,
-                            set_sync_status);
+                            NULL);
 
-  drift_removal_id = SCH_AddTimeoutByDelay(drift_removal_interval, drift_removal_timeout, NULL);
+  drift_removal_id = SCH_AddTimeoutByDelay(DRIFT_REMOVAL_INTERVAL, drift_removal_timeout, NULL);
 }
 
 /* ================================================== */
