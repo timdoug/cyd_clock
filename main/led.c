@@ -31,9 +31,11 @@ static const char *TAG = "led";
 // PPS_REREAD_LEAD_US before the edge: ESP-IDF's adjtime() slews at 1/64
 // (15625 ppm), and chrony's driver (sys_esp32.c) calls it every few
 // seconds, so a pairing taken at the coarse wake (~700 us early) could
-// misplace the edge by ~11 us while a slew runs. Residual error: ~1 us
-// (esp_timer resolution and the pin write). The LED goes through LEDC,
-// whose duty latches at the next PWM period, up to ~50 us later at 20 kHz.
+// misplace the edge by ~11 us while a slew runs. For the same reason the
+// coarse wake leads by an extra 1/64 of the sleep (PPS_SLEW_SHIFT).
+// Residual error: ~1 us (esp_timer resolution and the pin write). The LED
+// goes through LEDC, whose duty latches at the next PWM period, up to
+// ~50 us later at 20 kHz.
 //
 // With PPS_EDGE_LOG (make PPS_EDGE_LOG=1), each edge is logged as
 // "edge <unix second> <residual> us": the system clock's reading at the
@@ -49,6 +51,12 @@ static const char *TAG = "led";
 // remainder, so the edge carries no semaphore wake jitter.
 #define PPS_WAKE_EARLY_US 700
 
+// The wake is scheduled on the monotonic clock, but a running slew moves
+// the wall clock by up to 1/64 of the sleep relative to it (~14 ms over
+// 900 ms). The wake leads by that much more; after a wake more than
+// PPS_SPIN_MAX_US early, the task sleeps again for the shorter remainder.
+#define PPS_SLEW_SHIFT 6
+
 // The clock pairing is re-taken this far before the edge, bounding the
 // slew extrapolation error to under 1 us. Interrupts are masked from just
 // after the re-pairing to the edge, so nothing can land between the spin
@@ -58,9 +66,10 @@ static const char *TAG = "led";
 
 // Post-wake clock reread bounds: spin at most this far to the boundary...
 #define PPS_SPIN_MAX_US 5000
-// ...and fire at most this far past it; otherwise the wall clock moved
-// underneath the sleep (NTP step), so skip the beat and reschedule.
-#define PPS_LATE_FIRE_US 50000
+// ...and fire at most this far past it. A later edge (a delayed wake, or
+// an NTP step during the sleep) would be a wrong reading on a
+// time-interval counter, so the beat is skipped instead.
+#define PPS_LATE_FIRE_US 300
 
 // LEDC 8-bit, active-low: duty 256 = always HIGH = LED off.
 #define LED_DUTY_OFF 256
@@ -137,8 +146,10 @@ static void pps_task(void *arg) {
         int64_t mono;
         int64_t now = pps_pair(&mono);
         int64_t us_to_boundary = 1000000 - now % 1000000;
-        if (us_to_boundary > PPS_WAKE_EARLY_US) {
-            if (!pps_sleep_until(mono + us_to_boundary - PPS_WAKE_EARLY_US)) {
+        int64_t wake_early = PPS_WAKE_EARLY_US +
+                             ((us_to_boundary + (1 << PPS_SLEW_SHIFT) - 1) >> PPS_SLEW_SHIFT);
+        if (us_to_boundary > wake_early) {
+            if (!pps_sleep_until(mono + us_to_boundary - wake_early)) {
                 ESP_LOGW(TAG, "PPS wake missed; rescheduling");
                 continue;
             }
@@ -147,8 +158,9 @@ static void pps_task(void *arg) {
         }
 
         // The boundary to mark: the next one if it is near, or one just
-        // passed (late wake), fired at once; otherwise the wall clock
-        // jumped, so skip the beat.
+        // passed (late wake), fired at once. Otherwise the wake came early
+        // (slew margin) or the wall clock jumped: start over from the
+        // clock.
         int64_t into_second = now % 1000000;
         int64_t target;
         if (into_second >= 1000000 - PPS_SPIN_MAX_US) {
