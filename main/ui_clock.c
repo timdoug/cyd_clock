@@ -148,9 +148,8 @@ void ui_clock_init(void) {
     }
     // Don't touch the 1PPS pulse state here - it runs independently of the
     // clock screen so transitions into/out of this state shouldn't visibly
-    // interrupt the pulse. reset_display_state() already cleared
-    // last_time_valid, so the next ui_clock_update will re-assert the
-    // current brightness via the "time just became valid" edge.
+    // interrupt the pulse. ui_clock_update() enables it once (pps_on), and
+    // the settings screen applies brightness changes live.
 }
 
 void ui_clock_redraw(void) {
@@ -376,10 +375,11 @@ void ui_clock_update(void) {
     last_time_valid = time_valid;
 
     // The 1PPS (and its LED) marks the seconds of a clock chronyd has
-    // updated since boot. The display needs only a plausible clock: after
-    // a soft reset the clock carried on the RTC passes time_valid at once,
-    // with an error unknown until chronyd's first update.
-    if (time_valid && !pps_on && ces_clock_updated()) {
+    // updated since boot and finished slewing. The display needs only a
+    // plausible clock: after a soft reset the clock carried on the RTC
+    // passes time_valid at once, with an error unknown until chronyd's
+    // first update, and an error under 1 s is then slewed, not stepped.
+    if (time_valid && !pps_on && ces_clock_settled()) {
         led_set_brightness(led_brightness);
         led_set_pps_enabled(true);
         pps_on = true;

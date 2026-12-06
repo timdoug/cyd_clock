@@ -106,9 +106,10 @@ void ces_set_online(bool online);
 void ces_get_status(ces_status_t *out);
 
 /* True once chronyd has updated the system clock since it started (a
-   nonzero reference time), as of the last snapshot. Cheap enough for
-   every display tick. */
-bool ces_clock_updated(void);
+   nonzero reference time) and less than 100 us of correction remains to
+   be slewed, as of the last snapshot; stays true from then on. Cheap
+   enough for every display tick. */
+bool ces_clock_settled(void);
 
 /* chrony release the firmware is built from, e.g. "4.9". */
 const char *ces_version(void);

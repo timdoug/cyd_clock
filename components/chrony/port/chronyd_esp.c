@@ -243,7 +243,12 @@ fill_source(int index, struct timespec *now, ces_source_t *src)
 
 /* ================================================== */
 
-static atomic_bool clock_updated;
+/* "makestep 1.0 3" slews an offset under 1 s, at 1/64, so after a soft
+   reset (the clock carried on the RTC) the first update can leave the
+   clock off by up to 1 s for up to 64 s */
+#define CLOCK_SETTLED 100.0e-6
+
+static atomic_bool clock_settled;
 
 static void
 refresh_status(void)
@@ -267,8 +272,8 @@ refresh_status(void)
   }
   s->stratum = tr.stratum;
   s->ref_time = tr.ref_time;
-  if (!UTI_IsZeroTimespec(&tr.ref_time))
-    atomic_store(&clock_updated, true);
+  if (!UTI_IsZeroTimespec(&tr.ref_time) && fabs(tr.current_correction) < CLOCK_SETTLED)
+    atomic_store(&clock_settled, true);
   s->current_correction = tr.current_correction;
   s->last_offset = tr.last_offset;
   s->rms_offset = tr.rms_offset;
@@ -605,9 +610,9 @@ ces_version(void)
 /* ================================================== */
 
 bool
-ces_clock_updated(void)
+ces_clock_settled(void)
 {
-  return atomic_load(&clock_updated);
+  return atomic_load(&clock_settled);
 }
 
 /* ================================================== */
