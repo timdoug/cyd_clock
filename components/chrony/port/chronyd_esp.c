@@ -243,6 +243,8 @@ fill_source(int index, struct timespec *now, ces_source_t *src)
 
 /* ================================================== */
 
+static atomic_bool clock_updated;
+
 static void
 refresh_status(void)
 {
@@ -265,6 +267,8 @@ refresh_status(void)
   }
   s->stratum = tr.stratum;
   s->ref_time = tr.ref_time;
+  if (!UTI_IsZeroTimespec(&tr.ref_time))
+    atomic_store(&clock_updated, true);
   s->current_correction = tr.current_correction;
   s->last_offset = tr.last_offset;
   s->rms_offset = tr.rms_offset;
@@ -596,6 +600,14 @@ const char *
 ces_version(void)
 {
   return CHRONY_VERSION;
+}
+
+/* ================================================== */
+
+bool
+ces_clock_updated(void)
+{
+  return atomic_load(&clock_updated);
 }
 
 /* ================================================== */

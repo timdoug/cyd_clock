@@ -64,6 +64,7 @@ static int last_stats_sec = -1;
 static int last_centisecond = -1;
 static uint8_t led_brightness = BRIGHTNESS_DEFAULT;
 static bool last_time_valid = false;
+static bool pps_on = false;
 static uint8_t last_update_digits = 1;
 static int64_t last_draw_end_us = 0;
 static bool last_draw_had_pixels = false;
@@ -355,10 +356,18 @@ void ui_clock_update(void) {
         last_min = -1;
         last_sec = -1;
         last_day = -1;
-        led_set_brightness(led_brightness);
-        led_set_pps_enabled(true);
     }
     last_time_valid = time_valid;
+
+    // The 1PPS (and its LED) marks the seconds of a clock chronyd has
+    // updated since boot. The display needs only a plausible clock: after
+    // a soft reset the clock carried on the RTC passes time_valid at once,
+    // with an error unknown until chronyd's first update.
+    if (time_valid && !pps_on && ces_clock_updated()) {
+        led_set_brightness(led_brightness);
+        led_set_pps_enabled(true);
+        pps_on = true;
+    }
 
     int hour = timeinfo.tm_hour;
     int min = timeinfo.tm_min;
@@ -440,6 +449,7 @@ void ui_clock_update(void) {
             drew_pixels = true;
             clear_fraction();
             led_set_pps_enabled(false);
+            pps_on = false;
             ui_draw_centered_string(DATE_Y, tr(STR_WAITING_NTP), COLOR_DATE_FG, COLOR_BLACK, true);
             last_hour = -2;
         }
