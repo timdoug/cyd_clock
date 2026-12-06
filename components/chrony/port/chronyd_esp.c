@@ -51,6 +51,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_netif.h"
+#include "esp_task_wdt.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
 
@@ -287,10 +288,19 @@ refresh_status(void)
 
 /* ================================================== */
 
+static void command_handler(int fd, int event, void *arg);
+
 static void
 status_timeout(void *arg)
 {
+  esp_task_wdt_reset();
   refresh_status();
+
+  /* A lost wake datagram (see run_command()) leaves a command pending;
+     it runs here at most a second later */
+  if (pending_command)
+    command_handler(wake_fds[0], SCH_FILE_INPUT, NULL);
+
   SCH_AddTimeoutByDelay(STATUS_INTERVAL, status_timeout, NULL);
 }
 
@@ -422,11 +432,10 @@ run_command(Command *cmd)
 
   xSemaphoreTake(command_lock, portMAX_DELAY);
   pending_command = cmd;
-  if (send(wake_fds[1], "", 1, 0) < 0) {
-    pending_command = NULL;
-    xSemaphoreGive(command_lock);
-    return -1;
-  }
+  /* The datagram wakes the scheduler at once.  If it is lost (a failed
+     send, or no pbuf for the loopback delivery), status_timeout() runs
+     the command within a second, so the wait still ends. */
+  send(wake_fds[1], "", 1, 0);
   xSemaphoreTake(command_done, portMAX_DELAY);
   xSemaphoreGive(command_lock);
 
@@ -489,6 +498,14 @@ chronyd_task(void *arg)
   SCH_AddFileHandler(wake_fds[0], SCH_FILE_INPUT, command_handler, NULL);
   refresh_status();
   SCH_AddTimeoutByDelay(STATUS_INTERVAL, status_timeout, NULL);
+
+  /* Under the task watchdog (CONFIG_ESP_TASK_WDT_TIMEOUT_S, 30 s), reset
+     by status_timeout() every second, so a stuck chronyd restarts the
+     firmware instead of leaving the clock free-running with a status
+     that still reads running.  The longest step between resets is the
+     software ECDSA verification of an NTS-KE handshake, about 2 s. */
+  if (esp_task_wdt_add(NULL) != ESP_OK)
+    LOG(LOGS_WARN, "Could not add chronyd to the task watchdog");
 
   initialised = 1;
   LOG(LOGS_INFO, "chronyd version %s starting (%s)", CHRONY_VERSION, CHRONYD_FEATURES);
