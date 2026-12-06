@@ -11,14 +11,19 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
+#include "chronyd_esp.h"
 #include "config.h"
 
 static const char *TAG = "led";
 
 // 1PPS on the red LED and on the PPS_OUT_PIN header pin: rising edge on
 // each second boundary of the NTP-disciplined clock, ~100 ms pulse, dark/low
-// between. Only the rising edge needs accuracy. The generator runs whenever
-// the clock is valid; LED brightness 0 darkens only the LED.
+// between. Only the rising edge needs accuracy. The generator starts once
+// chronyd has updated the clock since boot and finished slewing
+// (ces_clock_settled()), whichever screen is open: after a soft reset the
+// clock carried on the RTC reads a plausible time at once, with an error
+// unknown until chronyd's first update, and an error under 1 s is then
+// slewed, not stepped. LED brightness 0 darkens only the LED.
 //
 // A dedicated task re-derives each pulse from gettimeofday, so no state can
 // go stale and any missed wake costs one beat at most. The predecessor - a
@@ -85,7 +90,6 @@ static const char *TAG = "led";
 
 static SemaphoreHandle_t  pps_wake_sem;
 static esp_timer_handle_t pps_wake_timer;
-static volatile bool      pps_enabled;      // clock valid; gates all pulses
 static volatile uint8_t   pps_brightness;   // user setting; 0 = LED dark
 static portMUX_TYPE       pps_spin_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -151,7 +155,7 @@ static int64_t IRAM_ATTR __attribute__((noinline)) pps_fire(int64_t edge) {
 static void pps_task(void *arg) {
     (void)arg;
     for (;;) {
-        if (!pps_enabled) {
+        if (!ces_clock_settled()) {
             gpio_set_level(PPS_OUT_PIN, 0);
             set_led_duty(LED_DUTY_OFF);
             vTaskDelay(pdMS_TO_TICKS(250));
@@ -302,14 +306,6 @@ void led_init(void) {
     BaseType_t ok = xTaskCreatePinnedToCore(pps_task, "pps", 2560, NULL,
                                             10, NULL, 1);
     ESP_ERROR_CHECK(ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-}
-
-void led_set_pps_enabled(bool enabled) {
-    pps_enabled = enabled;
-    if (!enabled) {
-        gpio_set_level(PPS_OUT_PIN, 0);
-        set_led_duty(LED_DUTY_OFF);
-    }
 }
 
 void led_set_brightness(uint8_t brightness) {

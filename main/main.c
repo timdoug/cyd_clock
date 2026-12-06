@@ -297,6 +297,13 @@ void app_main(void) {
     while (1) {
         esp_task_wdt_reset();
         wifi_poll_reconnect();
+        // Deferred NTP start for the boot-without-connectivity path: the
+        // background reconnect machinery owns getting online, and time sync
+        // starts on connection whichever screen is open.
+        if (!ntp_started && wifi_is_connected()) {
+            wifi_start_ntp();
+            ntp_started = true;
+        }
         switch (app_state) {
             case APP_STATE_WIFI_SETUP: {
                 wifi_setup_result_t result = ui_wifi_setup_update();
@@ -342,13 +349,6 @@ void app_main(void) {
             }
 
             case APP_STATE_CLOCK: {
-                // Deferred NTP start for the boot-without-connectivity path:
-                // the background reconnect machinery owns getting online.
-                if (!ntp_started && wifi_is_connected()) {
-                    wifi_start_ntp();
-                    ntp_started = true;
-                }
-
                 // On state (re)entry we need to arm the tick timer; this flag
                 // gets set true when we transition away and on first boot.
                 static bool tick_needs_arm = true;

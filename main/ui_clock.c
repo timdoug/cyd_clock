@@ -11,8 +11,6 @@
 #include "config.h"
 #include "display.h"
 #include "chronyd_esp.h"
-#include "led.h"
-#include "nvs_config.h"
 #include "touch.h"
 #include "i18n.h"
 #include "ui_common.h"
@@ -69,9 +67,7 @@ static bool last_sync_ok = false;
 static ces_status_t clock_status;
 static int last_stats_sec = -1;
 static int last_centisecond = -1;
-static uint8_t led_brightness = BRIGHTNESS_DEFAULT;
 static bool last_time_valid = false;
-static bool pps_on = false;
 static uint8_t last_update_digits = 1;
 static int64_t last_draw_end_us = 0;
 static bool last_draw_had_pixels = false;
@@ -143,13 +139,9 @@ void ui_clock_init(void) {
     ESP_LOGI(TAG, "Initializing clock UI");
     reset_display_state();
 
-    if (!nvs_config_get_led_brightness(&led_brightness)) {
-        led_brightness = BRIGHTNESS_DEFAULT;
-    }
-    // Don't touch the 1PPS pulse state here - it runs independently of the
-    // clock screen so transitions into/out of this state shouldn't visibly
-    // interrupt the pulse. ui_clock_update() enables it once (pps_on), and
-    // the settings screen applies brightness changes live.
+    // The 1PPS runs independently of the screens (led.c starts it once
+    // chronyd has set the clock); main.c applies the stored LED brightness
+    // at boot and the settings screen applies changes live.
 }
 
 void ui_clock_redraw(void) {
@@ -374,17 +366,6 @@ void ui_clock_update(void) {
     }
     last_time_valid = time_valid;
 
-    // The 1PPS (and its LED) marks the seconds of a clock chronyd has
-    // updated since boot and finished slewing. The display needs only a
-    // plausible clock: after a soft reset the clock carried on the RTC
-    // passes time_valid at once, with an error unknown until chronyd's
-    // first update, and an error under 1 s is then slewed, not stepped.
-    if (time_valid && !pps_on && ces_clock_settled()) {
-        led_set_brightness(led_brightness);
-        led_set_pps_enabled(true);
-        pps_on = true;
-    }
-
     int hour = timeinfo.tm_hour;
     int min = timeinfo.tm_min;
     int sec = timeinfo.tm_sec;
@@ -464,8 +445,6 @@ void ui_clock_update(void) {
             draw_colon(1, false);
             drew_pixels = true;
             clear_fraction();
-            led_set_pps_enabled(false);
-            pps_on = false;
             ui_draw_centered_string(DATE_Y, tr(STR_WAITING_NTP), COLOR_DATE_FG, COLOR_BLACK, true);
             last_hour = -2;
         }
