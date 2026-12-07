@@ -95,6 +95,12 @@ static double adjustment_requested;
 
 static struct timespec Tdrift;
 
+/* The instant start_adjust()'s adjtime() call started the slew, and the
+   slew applied by the time stop_adjust() cancelled it */
+
+static struct timespec Tslew;
+static double adjustment_achieved;
+
 /* ================================================== */
 
 /* adjtime() with an accurate remainder.  Since ESP-IDF v6.1,
@@ -106,10 +112,15 @@ static struct timespec Tdrift;
    and the slew advances by 1 us per 64 us of delay between them, so the
    task runs them at the top priority: a preemption by a higher-priority
    task (Wi-Fi, lwIP) would otherwise add 1/64 of its length to the
-   remainder.  Interrupts still run, for a few microseconds at most. */
+   remainder.  Interrupts still run, for a few microseconds at most.
+
+   The clock is read into *when right after the call, still at the top
+   priority, so *when is the instant the slew started or stopped; a
+   preemption after the priority is restored does not move it. */
 
 static int
-adjust_time(const struct timeval *delta, struct timeval *olddelta)
+adjust_time(const struct timeval *delta, struct timeval *olddelta,
+            struct timespec *when)
 {
   struct timeval remaining;
   UBaseType_t priority = uxTaskPriorityGet(NULL);
@@ -119,6 +130,7 @@ adjust_time(const struct timeval *delta, struct timeval *olddelta)
   r = PRV_AdjustTime(NULL, &remaining);
   if (r >= 0)
     r = PRV_AdjustTime(delta, olddelta);
+  LCL_ReadRawTime(when);
   vTaskPrioritySet(NULL, priority);
 
   return r;
@@ -141,7 +153,7 @@ clock_initialise(void)
   newadj.tv_sec = 0;
   newadj.tv_usec = 0;
 
-  if (adjust_time(&newadj, &oldadj) < 0) {
+  if (adjust_time(&newadj, &oldadj, &Tslew) < 0) {
     LOG_FATAL("adjtime() failed");
   }
 }
@@ -183,7 +195,7 @@ start_adjust(void)
   adjustment_requested = UTI_TimevalToDouble(&newadj);
   rounding_error = adjust_required - adjustment_requested;
 
-  if (adjust_time(&newadj, &oldadj) < 0) {
+  if (adjust_time(&newadj, &oldadj, &Tslew) < 0) {
     LOG_FATAL("adjtime() failed");
   }
 
@@ -206,17 +218,16 @@ stop_adjust(void)
 {
   struct timespec T1;
   struct timeval zeroadj, remadj;
-  double adjustment_remaining, adjustment_achieved;
+  double adjustment_remaining;
   double elapsed, elapsed_plus_adjust;
 
   zeroadj.tv_sec = 0;
   zeroadj.tv_usec = 0;
 
-  if (adjust_time(&zeroadj, &remadj) < 0) {
+  /* T1 is the instant the slew stopped */
+  if (adjust_time(&zeroadj, &remadj, &T1) < 0) {
     LOG_FATAL("adjtime() failed");
   }
-
-  LCL_ReadRawTime(&T1);
 
   elapsed = UTI_DiffTimespecsToDouble(&T1, &T0);
   adjustment_remaining = UTI_TimevalToDouble(&remadj);
@@ -301,50 +312,57 @@ read_frequency(void)
 
 /* ================================================== */
 
-/* ESP-IDF's adjtime() slews at 1/64 (esp_libc timekeeping.c) */
-#define SLEW_RATE (1.0 / 64.0)
+/* ESP-IDF's adjtime() slews by 1 us per 64 us of esp_timer time
+   (esp_libc timekeeping.c).  Measured on the slewed clock itself, the
+   rate is 1/65 forward and 1/63 backward: 64 us of esp_timer time read
+   as 65 or 63 us. */
+#define SLEW_DIVISOR 64.0
 
-/* Slew applied by time t by the adjtime() call that start_adjust() made at
-   start, for an adjustment of requested seconds */
+/* Slew applied by raw time t by the slew that started at Tslew and had
+   applied achieved seconds when stop_adjust() cancelled it */
 
 static double
-slew_applied(const struct timespec *start, double requested, const struct timespec *t)
+slew_applied(double achieved, const struct timespec *t)
 {
-  double max = UTI_DiffTimespecsToDouble(t, start) * SLEW_RATE;
+  double elapsed = UTI_DiffTimespecsToDouble(t, &Tslew), max;
 
-  if (max <= 0.0)
+  if (elapsed <= 0.0)
     return 0.0;
-  return requested > 0.0 ? MIN(requested, max) : MAX(requested, -max);
+  if (achieved > 0.0) {
+    max = elapsed / (SLEW_DIVISOR + 1.0);
+    return MIN(achieved, max);
+  }
+  max = elapsed / (SLEW_DIVISOR - 1.0);
+  return MAX(achieved, -max);
 }
 
 /* ================================================== */
 
-/* stop_adjust() gives the correction for the current instant, but the
-   correction is wanted for raw, which can be earlier (a timestamp taken
-   before a preemption).  The clock gains the drift and the slew applied
-   between the two, so those are taken back out:
-   corr(raw) = corr(now) + freq * (now - raw) + S(now) - S(raw), with S the
-   slew applied since the last start_adjust().  For a raw from before that
-   start_adjust(), the slew history is not kept, and the most the slew
-   could have moved the clock over the gap is reported as error. */
+/* stop_adjust() gives the correction for the instant the slew stopped
+   (T0), but the correction is wanted for raw, which can be earlier (a
+   timestamp taken before a preemption).  The clock gains the drift and
+   the slew applied between the two, so those are taken back out:
+   corr(raw) = corr(T0) + freq * (T0 - raw) + S(T0) - S(raw), with S the
+   slew applied since Tslew.  S(T0) is the slew stop_adjust() measured.
+   For a raw from before Tslew, the slew history is not kept, and the
+   most a slew could have moved the clock over the gap is reported as
+   error. */
 
 static void
 get_offset_correction(struct timespec *raw,
                       double *corr, double *err)
 {
-  struct timespec slew_start = T0;
-  double slew_requested = adjustment_requested, since_raw, unknown = 0.0;
+  double since_raw, unknown = 0.0;
 
   stop_adjust();
 
-  /* stop_adjust() set T0 to the instant of the correction */
   *corr = -offset_register;
   since_raw = UTI_DiffTimespecsToDouble(&T0, raw);
   if (since_raw > 0.0) {
-    *corr += current_freq * since_raw +
-             slew_applied(&slew_start, slew_requested, &T0) -
-             slew_applied(&slew_start, slew_requested, raw);
-    unknown = MAX(0.0, UTI_DiffTimespecsToDouble(&slew_start, raw)) * SLEW_RATE;
+    *corr += current_freq * since_raw + adjustment_achieved -
+             slew_applied(adjustment_achieved, raw);
+    unknown = MAX(0.0, UTI_DiffTimespecsToDouble(&Tslew, raw)) /
+              (SLEW_DIVISOR - 1.0);
   }
 
   start_adjust();
