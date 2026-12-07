@@ -24,7 +24,9 @@ const char *ui_timezone_get_name(void);
 void ui_timezone_apply(const char *tz);
 
 // localtime_r() for the zone set by ui_timezone_apply(): inside one of the
-// zone's stretches, the stretch's fixed UT offset is used.
+// zone's stretches, the stretch's fixed UT offset is used, and otherwise
+// the offset from the zone's POSIX TZ rule, evaluated in ui_timezone.c
+// (picolibc's tzset() wraps negative change times).
 void ui_timezone_localtime(time_t t, struct tm *tm);
 
 #endif

@@ -1,4 +1,5 @@
 #include "ui_timezone.h"
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -404,14 +405,180 @@ const char *ui_timezone_get_name(void) {
     return name_buf;
 }
 
+// POSIX TZ rules, evaluated here instead of by the C library: picolibc's
+// tzset() parses a change time with sscanf("%hu"), so the negative hours
+// of RFC 9636 wrap ("M3.5.0/-1", America/Nuuk, becomes 65535 h) and DST
+// then runs from January to the end of October.
+
+typedef struct {
+    char    kind;     // 'M' (month.week.weekday), 'J' (1-365, no Feb 29), 'D' (0-365)
+    uint8_t m, w, d;  // for 'M'
+    int16_t day;      // for 'J' and 'D'
+    int32_t secs;     // local time of the change, -167 to 167 hours
+} tz_change_t;
+
+static struct {
+    bool        valid;
+    bool        has_dst;
+    int32_t     std_utoff, dst_utoff;  // seconds east of UTC
+    tz_change_t start, end;
+} rule;
+
+static bool parse_name(const char **p) {
+    const char *s = *p;
+    int n = 0;
+    if (*s == '<') {
+        for (s++; isalnum((unsigned char)*s) || *s == '+' || *s == '-'; s++) n++;
+        if (*s++ != '>') return false;
+    } else {
+        for (; isalpha((unsigned char)*s); s++) n++;
+    }
+    if (n < 3) return false;
+    *p = s;
+    return true;
+}
+
+static bool parse_num(const char **p, int lo, int hi, int *out) {
+    const char *s = *p;
+    int v = 0;
+    if (!isdigit((unsigned char)*s)) return false;
+    while (isdigit((unsigned char)*s)) {
+        v = v * 10 + (*s++ - '0');
+        if (v > hi) return false;
+    }
+    if (v < lo) return false;
+    *out = v;
+    *p = s;
+    return true;
+}
+
+// [+-]hh[:mm[:ss]] in seconds, hh at most max_h
+static bool parse_hms(const char **p, int max_h, int32_t *out) {
+    const char *s = *p;
+    int sign = 1, h, m = 0, sec = 0;
+    if (*s == '+' || *s == '-') sign = *s++ == '-' ? -1 : 1;
+    if (!parse_num(&s, 0, max_h, &h)) return false;
+    if (*s == ':') {
+        s++;
+        if (!parse_num(&s, 0, 59, &m)) return false;
+        if (*s == ':') {
+            s++;
+            if (!parse_num(&s, 0, 59, &sec)) return false;
+        }
+    }
+    *out = sign * (h * 3600 + m * 60 + sec);
+    *p = s;
+    return true;
+}
+
+static bool parse_change(const char **p, tz_change_t *c) {
+    const char *s = *p;
+    int a, b, d;
+    if (*s == 'M') {
+        s++;
+        if (!parse_num(&s, 1, 12, &a) || *s++ != '.' || !parse_num(&s, 1, 5, &b) ||
+            *s++ != '.' || !parse_num(&s, 0, 6, &d))
+            return false;
+        c->kind = 'M';
+        c->m = a;
+        c->w = b;
+        c->d = d;
+    } else if (*s == 'J') {
+        s++;
+        if (!parse_num(&s, 1, 365, &a)) return false;
+        c->kind = 'J';
+        c->day = a;
+    } else {
+        if (!parse_num(&s, 0, 365, &a)) return false;
+        c->kind = 'D';
+        c->day = a;
+    }
+    c->secs = 2 * 3600;
+    if (*s == '/') {
+        s++;
+        if (!parse_hms(&s, 167, &c->secs)) return false;
+    }
+    *p = s;
+    return true;
+}
+
+static bool parse_rule(const char *s) {
+    int32_t off;
+    if (!parse_name(&s) || !parse_hms(&s, 24, &off)) return false;
+    rule.std_utoff = -off;
+    rule.has_dst = false;
+    if (*s == '\0') return true;
+    if (!parse_name(&s)) return false;
+    rule.dst_utoff = rule.std_utoff + 3600;
+    if (*s != ',') {
+        if (!parse_hms(&s, 24, &off)) return false;
+        rule.dst_utoff = -off;
+    }
+    if (*s != ',') return false;
+    s++;
+    if (!parse_change(&s, &rule.start) || *s != ',') return false;
+    s++;
+    if (!parse_change(&s, &rule.end) || *s != '\0') return false;
+    rule.has_dst = true;
+    return true;
+}
+
+static bool is_leap(int64_t y) {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
+
+// Days from 1970-01-01 to y-m-d in the proleptic Gregorian calendar
+static int64_t days_from_civil(int64_t y, int m, int d) {
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+// UTC time of a change in year y, with UTC offset utoff in force before it
+static int64_t change_time(const tz_change_t *c, int64_t y, int32_t utoff) {
+    static const uint8_t month_days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    int64_t days;
+    if (c->kind == 'M') {
+        int64_t first = days_from_civil(y, c->m, 1);
+        int wday = (int)(((first + 4) % 7 + 7) % 7);  // 1970-01-01 was a Thursday
+        int len = month_days[c->m - 1] + (c->m == 2 && is_leap(y));
+        int day = (c->d - wday + 7) % 7 + (c->w - 1) * 7;
+        while (day >= len) day -= 7;
+        days = first + day;
+    } else if (c->kind == 'J') {
+        days = days_from_civil(y, 1, 1) + c->day - 1 + (is_leap(y) && c->day >= 60);
+    } else {
+        days = days_from_civil(y, 1, 1) + c->day;
+    }
+    return days * 86400 + c->secs - utoff;
+}
+
+static int32_t rule_utoff(time_t t) {
+    if (!rule.has_dst) return rule.std_utoff;
+    struct tm tm;
+    time_t local = t + rule.std_utoff;
+    gmtime_r(&local, &tm);
+    int64_t y = tm.tm_year + 1900LL;
+    int64_t start = change_time(&rule.start, y, rule.std_utoff);
+    int64_t end = change_time(&rule.end, y, rule.dst_utoff);
+    bool dst = start < end ? (t >= start && t < end) : (t >= start || t < end);
+    return dst ? rule.dst_utoff : rule.std_utoff;
+}
+
 // The applied zone's stretches: overrides[0 .. num_overrides - 1].
 static const tz_override_t *overrides;
 static int num_overrides;
 
 void ui_timezone_apply(const char *tz) {
     ESP_LOGI(TAG, "Setting timezone: %s", tz);
+    // For any other user of the C library's local time
     setenv("TZ", tz, 1);
     tzset();
+
+    rule.valid = parse_rule(tz);
+    if (!rule.valid) ESP_LOGW(TAG, "Not a POSIX TZ rule; local time from localtime_r()");
 
     overrides = NULL;
     num_overrides = 0;
@@ -424,13 +591,21 @@ void ui_timezone_apply(const char *tz) {
 }
 
 void ui_timezone_localtime(time_t t, struct tm *tm) {
-    // Sorted by start, so the scan stops at the first stretch after t.
-    for (int i = 0; i < num_overrides && t >= (time_t)overrides[i].from; i++) {
-        if (t < (time_t)overrides[i].to) {
-            time_t local = t + overrides[i].utoff;
-            gmtime_r(&local, tm);
-            return;
-        }
+    int32_t utoff;
+    int i = 0;
+    // Sorted by start: the stretches that ended by t are skipped, and t is
+    // inside the next one if that one has started.
+    while (i < num_overrides && t >= (time_t)overrides[i].from && t >= (time_t)overrides[i].to)
+        i++;
+    if (i < num_overrides && t >= (time_t)overrides[i].from) {
+        utoff = overrides[i].utoff;
+    } else if (rule.valid) {
+        utoff = rule_utoff(t);
+    } else {
+        localtime_r(&t, tm);
+        return;
     }
-    localtime_r(&t, tm);
+    time_t local = t + utoff;
+    gmtime_r(&local, tm);
+    tm->tm_isdst = rule.valid && rule.has_dst && utoff != rule.std_utoff;
 }
