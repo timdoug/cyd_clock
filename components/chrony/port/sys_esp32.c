@@ -34,6 +34,12 @@
   since the previous adjustment to adjtime(). The interval here is a
   constant 0.5 s (see DRIFT_REMOVAL_INTERVAL).
 
+  sys_macosx.c stops and restarts the slew for every cooked time read.
+  Here the slew is left running during a read: the correction is computed
+  from a read-only adjtime() call (delta NULL, ESP-IDF v6.1 and later).
+  The slew is stopped and restarted only when the offset or the frequency
+  changes and on the drift removal timeout.
+
   */
 
 #include "config.h"
@@ -77,15 +83,13 @@ static double adjustment_requested;
 
    start_adjust() sets the clock ahead of the drift expected over the rest
    of the interval, (interval - elapsed) / 2 * frequency, so the error
-   averages zero over an interval.  start_adjust() also runs on every
-   cooked time read (get_offset_correction()), which the scheduler makes
-   after each wake, at least once a second.  The clock read by the rest
-   of the firmware therefore carries that term as a ramp from
-   interval / 2 * frequency down to zero.  sys_macosx.c scales the
-   interval with the estimated error, up to minutes, to save adjtime()
-   calls; at 5 ppm and 64 s the ramp reached 160 us.  A constant 0.5 s
-   interval bounds it to 1.25 us at 5 ppm (125 us at chronyd's 500 ppm
-   maximum), at the cost of two wakes a second. */
+   averages zero over an interval. The clock read by the rest of the
+   firmware therefore carries the drift as a ramp of
+   +/- interval / 4 * frequency around the cooked time. sys_macosx.c
+   scales the interval with the estimated error, up to minutes, to save
+   adjtime() calls; at 5 ppm and 64 s the ramp reached 160 us. A constant
+   0.5 s interval bounds it to 1.25 us at 5 ppm (125 us at chronyd's
+   500 ppm maximum), at the cost of two wakes a second. */
 
 #define DRIFT_REMOVAL_INTERVAL (0.5)
 
@@ -95,24 +99,62 @@ static double adjustment_requested;
 
 static struct timespec Tdrift;
 
-/* The instant start_adjust()'s adjtime() call started the slew, and the
-   slew applied by the time stop_adjust() cancelled it */
+/* The instant start_adjust()'s adjtime() call started the slew */
 
 static struct timespec Tslew;
-static double adjustment_achieved;
+
+/* Limit of the read-only adjtime() calls made while waiting for a slew
+   step (see adjust_time()). A running slew steps every 64 us, within a
+   few tens of calls. */
+#define MAX_SLEW_STEP_READS 256
 
 /* ================================================== */
 
-/* adjtime() with an accurate remainder.  Since ESP-IDF v6.1,
+/* Read the unapplied remainder of the running slew, in seconds, and the
+   clock. A read-only adjtime() call (delta NULL) advances the slew to the
+   current time and returns the remainder under one hold of the SDK lock,
+   so the remainder is exact for the instant of the call. The clock is
+   read into *when right after it, at the top priority: a preemption
+   between the two by a higher-priority task (Wi-Fi, lwIP) would add 1/64
+   of its length to the correction while a slew runs. */
+
+static double
+read_slew(struct timespec *when)
+{
+  struct timeval remaining;
+  UBaseType_t priority = uxTaskPriorityGet(NULL);
+  int r;
+
+  vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
+  r = PRV_AdjustTime(NULL, &remaining);
+  LCL_ReadRawTime(when);
+  vTaskPrioritySet(NULL, priority);
+
+  if (r < 0) {
+    LOG_FATAL("adjtime() failed");
+  }
+
+  return UTI_TimevalToDouble(&remaining);
+}
+
+/* ================================================== */
+
+/* adjtime() with an accurate remainder. Since ESP-IDF v6.1,
    esp_libc_timekeeping_adjtime_apply() records the remaining slew before
    advancing the slew to the current time, so the remainder returned
    includes the part applied since the last clock read, and that part
-   would be corrected twice.  A read-only call (delta NULL) advances the
-   slew under the SDK lock first.  The two calls take the lock separately,
-   and the slew advances by 1 us per 64 us of delay between them, so the
-   task runs them at the top priority: a preemption by a higher-priority
-   task (Wi-Fi, lwIP) would otherwise add 1/64 of its length to the
-   remainder.  Interrupts still run, for a few microseconds at most.
+   would be corrected twice. A read-only call (delta NULL) advances the
+   slew under the SDK lock first.
+
+   The lock is released between the two calls. The slew advances in steps
+   of 1 us at every multiple of 64 us of the SDK's time since boot, and a
+   step between the two calls is applied to the clock but is missing from
+   the remainder returned, always in the direction of the slew. While a
+   slew runs, the read-only call is therefore repeated until the remainder
+   changes: the step has then just been made, the next one is 64 us away,
+   and the second call follows within a few microseconds. The task runs
+   the calls at the top priority, so a step falls between them only when
+   an interrupt delays the second call by more than about 50 us.
 
    The clock is read into *when right after the call, still at the top
    priority, so *when is the instant the slew started or stopped; a
@@ -122,12 +164,18 @@ static int
 adjust_time(const struct timeval *delta, struct timeval *olddelta,
             struct timespec *when)
 {
-  struct timeval remaining;
+  struct timeval remaining, next;
   UBaseType_t priority = uxTaskPriorityGet(NULL);
-  int r;
+  int i, r;
 
   vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);
   r = PRV_AdjustTime(NULL, &remaining);
+  for (i = 0; r >= 0 && i < MAX_SLEW_STEP_READS &&
+              (remaining.tv_sec != 0 || remaining.tv_usec != 0); i++) {
+    r = PRV_AdjustTime(NULL, &next);
+    if (next.tv_sec != remaining.tv_sec || next.tv_usec != remaining.tv_usec)
+      break;
+  }
   if (r >= 0)
     r = PRV_AdjustTime(delta, olddelta);
   LCL_ReadRawTime(when);
@@ -218,7 +266,7 @@ stop_adjust(void)
 {
   struct timespec T1;
   struct timeval zeroadj, remadj;
-  double adjustment_remaining;
+  double adjustment_remaining, adjustment_achieved;
   double elapsed, elapsed_plus_adjust;
 
   zeroadj.tv_sec = 0;
@@ -319,7 +367,7 @@ read_frequency(void)
 #define SLEW_DIVISOR 64.0
 
 /* Slew applied by raw time t by the slew that started at Tslew and had
-   applied achieved seconds when stop_adjust() cancelled it */
+   applied achieved seconds when get_offset_correction() read it */
 
 static double
 slew_applied(double achieved, const struct timespec *t)
@@ -338,34 +386,40 @@ slew_applied(double achieved, const struct timespec *t)
 
 /* ================================================== */
 
-/* stop_adjust() gives the correction for the instant the slew stopped
-   (T0), but the correction is wanted for raw, which can be earlier (a
-   timestamp taken before a preemption).  The clock gains the drift and
+/* The correction is computed for the instant T1 of a read-only adjtime()
+   call, with the arithmetic of stop_adjust(), and the slew is left
+   running: the registers are not changed, so an error in one read is not
+   carried into the next.
+
+   The correction is wanted for raw, which can be earlier than T1 (a
+   timestamp taken before a preemption). The clock gains the drift and
    the slew applied between the two, so those are taken back out:
-   corr(raw) = corr(T0) + freq * (T0 - raw) + S(T0) - S(raw), with S the
-   slew applied since Tslew.  S(T0) is the slew stop_adjust() measured.
-   For a raw from before Tslew, the slew history is not kept, and the
-   most a slew could have moved the clock over the gap is reported as
-   error. */
+   corr(raw) = corr(T1) + freq * (T1 - raw) + S(T1) - S(raw), with S the
+   slew applied since Tslew. S(T1) is the slew measured at T1. For a raw
+   from before Tslew, the slew history is not kept, and the most a slew
+   could have moved the clock over the gap is reported as error. */
 
 static void
 get_offset_correction(struct timespec *raw,
                       double *corr, double *err)
 {
-  double since_raw, unknown = 0.0;
+  struct timespec T1;
+  double adjustment_remaining, adjustment_achieved;
+  double elapsed, since_raw, unknown = 0.0;
 
-  stop_adjust();
+  adjustment_remaining = read_slew(&T1);
+  adjustment_achieved = adjustment_requested - adjustment_remaining;
+  elapsed = UTI_DiffTimespecsToDouble(&T1, &T0);
 
-  *corr = -offset_register;
-  since_raw = UTI_DiffTimespecsToDouble(&T0, raw);
+  *corr = -(offset_register + current_freq * (elapsed - adjustment_achieved) -
+            adjustment_remaining);
+  since_raw = UTI_DiffTimespecsToDouble(&T1, raw);
   if (since_raw > 0.0) {
     *corr += current_freq * since_raw + adjustment_achieved -
              slew_applied(adjustment_achieved, raw);
     unknown = MAX(0.0, UTI_DiffTimespecsToDouble(&Tslew, raw)) /
               (SLEW_DIVISOR - 1.0);
   }
-
-  start_adjust();
 
   if (err)
     *err = unknown;
@@ -381,7 +435,7 @@ static SCH_TimeoutID drift_removal_id;
 /* This is the timer callback routine which is called periodically to
    invoke a time adjustment to take out the drift. Without it, the clock
    read by the rest of the firmware would be off by the drift accrued since
-   get_offset_correction() was last called. */
+   the offset or the frequency last changed. */
 
 static void
 drift_removal_timeout(SCH_ArbitraryArgument not_used)
