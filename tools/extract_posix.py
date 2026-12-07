@@ -12,6 +12,8 @@ largest city by population as the representative.
 
 import argparse
 import calendar
+import datetime
+import functools
 import io
 import os
 import re
@@ -23,6 +25,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import zoneinfo
 
 # tzdata source region files to compile
 REGION_FILES = [
@@ -85,10 +88,16 @@ def check_tzdata_sources(srcdir):
 
 
 def run_zic(zic, destdir, path):
-    """Run zic on one source file, surfacing its diagnostics on failure."""
+    """Run zic on one source file, surfacing its diagnostics on failure.
+
+    "-b fat" writes every explicit transition. With the default "-b slim",
+    zic 2022g (macOS's /usr/sbin/zic) ended Asia/Gaza at 2072, while
+    tzdata 2026f lists its transitions to 2086, so the comparison with the
+    POSIX string missed the stretches from 2073 on.
+    """
     try:
         subprocess.run(
-            [zic, "-d", destdir, path],
+            [zic, "-b", "fat", "-d", destdir, path],
             check=True,
             capture_output=True,
             text=True,
@@ -162,19 +171,24 @@ def read_tzif_transitions(tzif_path):
             [names[i] for i in indices])
 
 
+@functools.lru_cache(maxsize=None)
+def _posix_zone(posix_tz):
+    """ZoneInfo for a POSIX TZ string alone: a TZif v2 file with one
+    type, no transitions and the string as its footer.  zoneinfo
+    implements the RFC 9636 extensions (rule times from -167 to 167
+    hours) that some footers use; with macOS's libc,
+    "<-02>2<-01>,M3.5.0/-1,M10.5.0/0" (America/Nuuk) gives UTC."""
+    header = b"TZif2" + bytes(15) + struct.pack(">6l", 0, 0, 0, 0, 1, 1)
+    block = header + struct.pack(">lBB", 0, 0, 0) + b"\0"
+    data = block + block + b"\n" + posix_tz.encode("ascii") + b"\n"
+    return zoneinfo.ZoneInfo.from_file(io.BytesIO(data), key=posix_tz)
+
+
 def posix_offset(posix_tz, t):
-    """UT offset in seconds at time t under a POSIX TZ string (host libc)."""
-    saved = os.environ.get("TZ")
-    os.environ["TZ"] = posix_tz
-    time.tzset()
-    try:
-        return time.localtime(t).tm_gmtoff
-    finally:
-        if saved is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = saved
-        time.tzset()
+    """UT offset in seconds at time t under a POSIX TZ string."""
+    utc = datetime.datetime.fromtimestamp(t, datetime.timezone.utc)
+    return int(utc.astimezone(_posix_zone(posix_tz)).utcoffset()
+               .total_seconds())
 
 
 def effective_offset(posix_tz, overrides, t):
