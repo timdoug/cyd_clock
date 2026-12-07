@@ -36,7 +36,9 @@ bool wifi_is_connected(void);
 void wifi_poll_reconnect(void);
 
 
-void wifi_start_ntp(void);
+// Starts time sync (or applies the settings if it has started); false if
+// chronyd failed to start.
+bool wifi_start_ntp(void);
 
 const char *wifi_get_custom_ntp_server(void);
 

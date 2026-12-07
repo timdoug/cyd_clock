@@ -497,16 +497,16 @@ void wifi_restore_connection(const char *ssid, const char *password) {
 }
 
 
-void wifi_start_ntp(void) {
+bool wifi_start_ntp(void) {
     const char *server = wifi_get_custom_ntp_server();
     ESP_LOGI(TAG, "Starting NTP (server: %s)", server);
 
     if (ntp_cfg.started) {
         ntp_set_config(server, ntp_cfg.family, ntp_cfg.nts);
     } else {
-        ntp_init(server, ntp_cfg.family, ntp_cfg.nts);
-        ntp_cfg.started = true;
+        ntp_cfg.started = ntp_init(server, ntp_cfg.family, ntp_cfg.nts);
     }
+    return ntp_cfg.started;
 }
 
 

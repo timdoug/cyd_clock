@@ -529,18 +529,28 @@ chronyd_task(void *arg)
 
 /* ================================================== */
 
+/* Each step that succeeded is kept, so a call after a failure resumes
+   at the failed step. */
+
 bool
 ces_start(void)
 {
+  static bool files_mounted, have_wake_fds;
+
   if (task)
     return true;
 
-  if (!CES_MountFiles())
+  if (!files_mounted && !(files_mounted = CES_MountFiles()))
     return false;
 
-  command_lock = xSemaphoreCreateMutex();
-  command_done = xSemaphoreCreateBinary();
-  if (!command_lock || !command_done || pipe(wake_fds) < 0)
+  if (!command_lock)
+    command_lock = xSemaphoreCreateMutex();
+  if (!command_done)
+    command_done = xSemaphoreCreateBinary();
+  if (!command_lock || !command_done)
+    return false;
+
+  if (!have_wake_fds && !(have_wake_fds = pipe(wake_fds) == 0))
     return false;
 
   if (xTaskCreatePinnedToCore(chronyd_task, "chronyd", TASK_STACK_BYTES, NULL,

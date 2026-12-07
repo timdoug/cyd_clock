@@ -14,7 +14,9 @@ typedef enum {
     NTP_FAMILY_IPV6 = 2,  // chrony source option "ipv6"
 } ntp_family_t;
 
-void ntp_init(const char *server, ntp_family_t family, bool nts);
+// Starts chronyd and the settings worker; false if either failed to start,
+// in which case a later call retries.
+bool ntp_init(const char *server, ntp_family_t family, bool nts);
 
 // The station lost its connection (false) or gained an IPv4/IPv6 address
 // (true); passed to chronyd as chronyc's "offline"/"onoffline" would be.

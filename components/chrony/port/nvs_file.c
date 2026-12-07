@@ -334,7 +334,11 @@ CES_MountFiles(void)
 {
   if (nvs_open(NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
     return 0;
-  return esp_vfs_register_fs(CES_FILE_ROOT, &fs_ops,
-                             ESP_VFS_FLAG_CONTEXT_PTR | ESP_VFS_FLAG_STATIC,
-                             NULL) == ESP_OK;
+  if (esp_vfs_register_fs(CES_FILE_ROOT, &fs_ops,
+                          ESP_VFS_FLAG_CONTEXT_PTR | ESP_VFS_FLAG_STATIC,
+                          NULL) != ESP_OK) {
+    nvs_close(handle);
+    return 0;
+  }
+  return 1;
 }

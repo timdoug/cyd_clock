@@ -115,9 +115,11 @@ static void request(bool *pending) {
     xTaskNotifyGive(worker);
 }
 
-void ntp_init(const char *server, ntp_family_t family, bool nts) {
-    if (g.started) return;
-    lock = xSemaphoreCreateMutex();
+bool ntp_init(const char *server, ntp_family_t family, bool nts) {
+    if (g.started) return true;
+    // After a failed call, the lock (and, in ces_start(), each part of
+    // chronyd's start that succeeded) is reused.
+    if (!lock) lock = xSemaphoreCreateMutex();
     configASSERT(lock);
     str_copy(g.server, sizeof(g.server), server ? server : "");
     g.family = family;
@@ -127,15 +129,16 @@ void ntp_init(const char *server, ntp_family_t family, bool nts) {
 
     if (!ces_start()) {
         ESP_LOGE(TAG, "Failed to start chronyd");
-        return;
+        return false;
     }
     if (xTaskCreatePinnedToCore(worker_task, "ntp", CONFIG_STACK_BYTES, NULL, 4,
                                 &worker, 0) != pdPASS) {
         ESP_LOGE(TAG, "Failed to start NTP config task");
-        return;
+        return false;
     }
     g.started = true;
     xTaskNotifyGive(worker);
+    return true;
 }
 
 void ntp_network_changed(bool up) {

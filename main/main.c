@@ -51,6 +51,14 @@ static char stored_ssid[WIFI_SSID_BUF_LEN];
 static char stored_password[MAX_PASSWORD_LEN];
 static char stored_tz[MAX_TIMEZONE_LEN];
 static bool ntp_started = false;
+// After a failed start, the main loop retries at this esp_timer time.
+#define NTP_RETRY_US (60 * 1000000LL)
+static int64_t ntp_retry_at_us;
+
+static void start_ntp(void) {
+    ntp_started = wifi_start_ntp();
+    if (!ntp_started) ntp_retry_at_us = esp_timer_get_time() + NTP_RETRY_US;
+}
 
 // Hardware-timer-driven clock cadence. esp_timer fires before each display
 // tick boundary (aligned to the NTP-disciplined clock), the callback signals
@@ -184,8 +192,7 @@ static void try_connect_stored_credentials(void) {
 
     if (connected) {
         ESP_LOGI(TAG, "Connected with stored credentials");
-        wifi_start_ntp();
-        ntp_started = true;
+        start_ntp();
     } else {
         ESP_LOGW(TAG, "No connection yet; showing clock, retrying in background");
     }
@@ -300,9 +307,9 @@ void app_main(void) {
         // Deferred NTP start for the boot-without-connectivity path: the
         // background reconnect machinery owns getting online, and time sync
         // starts on connection whichever screen is open.
-        if (!ntp_started && wifi_is_connected()) {
-            wifi_start_ntp();
-            ntp_started = true;
+        if (!ntp_started && wifi_is_connected() &&
+            esp_timer_get_time() >= ntp_retry_at_us) {
+            start_ntp();
         }
         switch (app_state) {
             case APP_STATE_WIFI_SETUP: {
@@ -312,10 +319,7 @@ void app_main(void) {
                     ui_wifi_setup_get_credentials(ssid, password);
                     nvs_config_set_wifi(ssid, password);
 
-                    if (!ntp_started) {
-                        wifi_start_ntp();
-                        ntp_started = true;
-                    }
+                    if (!ntp_started) start_ntp();
 
                     if (initial_setup) {
                         app_state = APP_STATE_TIMEZONE;
