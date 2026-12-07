@@ -120,7 +120,10 @@ bool ntp_init(const char *server, ntp_family_t family, bool nts) {
     // After a failed call, the lock (and, in ces_start(), each part of
     // chronyd's start that succeeded) is reused.
     if (!lock) lock = xSemaphoreCreateMutex();
-    configASSERT(lock);
+    if (!lock) {
+        ESP_LOGE(TAG, "Failed to create NTP config lock");
+        return false;
+    }
     str_copy(g.server, sizeof(g.server), server ? server : "");
     g.family = family;
     g.nts = nts;
