@@ -26,8 +26,9 @@ lives in `components/chrony/port/` instead of being patched into `src/`:
 up for the chrony-dev list and not yet sent.
 
 Source: https://gitlab.com/chrony/chrony.git, commit
-c97d8083cf9a9edc64d53236565916d326d8a109 on main (`src/version.txt`:
-4.9-10-gc97d808): the 4.9 release plus the removal of leap second support.
+372462ca6c1a822245544003199a24ebfad1fc0e on master (`src/version.txt`:
+4.9-17-g372462c): the 4.9 release plus the removal of leap second support
+and later fixes.
 Commits are not signed; the 4.9 tag that the commit builds on is, by Miroslav
 Lichvar (8F375C7E8D0EE125A3D3BD51537E2B76F7680DAC).
 License: GNU General Public License version 2 only (`src/COPYING`)

@@ -8,9 +8,9 @@ TZDATA_VERSION ?= 2026f
 CLDR_VERSION ?= 49.0.0
 CACERT_URL = https://curl.se/ca/cacert.pem
 CHRONY_GIT = https://gitlab.com/chrony/chrony.git
-# chrony main after 4.9, with leap second support removed; a release tag
+# chrony master after 4.9, with leap second support removed; a release tag
 # (e.g. 4.10) also works
-CHRONY_REF ?= c97d8083cf9a9edc64d53236565916d326d8a109
+CHRONY_REF ?= 372462ca6c1a822245544003199a24ebfad1fc0e
 # Miroslav Lichvar, chrony release signing key
 CHRONY_KEY = 8F375C7E8D0EE125A3D3BD51537E2B76F7680DAC
 
