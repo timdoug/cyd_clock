@@ -28,20 +28,20 @@ jobs:
 
     steps:
       - name: Checkout repo
-        # Pinned to the v4 commit; no later step pushes via these creds, so
+        # Pinned to the v7.0.1 commit; no later step pushes via these creds, so
         # do not leave the token in .git/config for the rest of the job.
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5  # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.inputs.tag || github.ref }}
           persist-credentials: false
 
-      # esp-idf-ci-action is pinned to its v1 branch commit. The action builds
+      # esp-idf-ci-action is pinned to its v1.2.0 commit. The action builds
       # the image as "<esp_idf_docker_image>:<esp_idf_version>", so appending
       # "@sha256:..." to the version pins the espressif/idf image by digest
       # (a name:tag@digest reference is valid and docker pulls by digest).
       - name: Build esp32_2432s028 (default)
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5  # v1.2.0
         with:
           esp_idf_version: v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
           target: esp32
@@ -49,7 +49,7 @@ jobs:
           command: idf.py -B build -D CYD_BOARD=esp32_2432s028 build
 
       - name: Build esp32_2432s024
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5  # v1.2.0
         with:
           esp_idf_version: v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
           target: esp32
