@@ -1,0 +1,99 @@
+DNS: poll for a finished lookup whose notification was lost
+
+The resolver thread reports a finished lookup by writing one byte to a
+pipe, and a lost byte leaves the lookup in progress for good, with every
+later lookup waiting behind it.  On ESP-IDF the pipe is a pair of
+loopback UDP sockets (components/chrony/port/chronyd_esp.c).  The write
+fails when lwIP is out of buffers, and a write that succeeds still loses
+the datagram if the receive side cannot allocate one.  The thread now
+also sets a flag, and the main thread checks it once a second until the
+lookup ends by either path.
+
+Applied to src/ by "make update-chrony".
+
+--- a/nameserv_async.c
++++ b/nameserv_async.c
+@@ -37,6 +37,7 @@
+ 
+ #ifdef USE_PTHREAD_ASYNCDNS
+ #include <pthread.h>
++#include <stdatomic.h>
+ 
+ /* ================================================== */
+ 
+@@ -49,8 +50,14 @@
+ 
+   pthread_t thread;
+   int pipe[2];
++  atomic_int done;
++  SCH_TimeoutID poll_id;
+ };
+ 
++/* Interval of the check for a finished lookup whose notification was
++   lost */
++#define POLL_INTERVAL 1.0
++
+ static pthread_mutex_t privops_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+ /* ================================================== */
+@@ -64,7 +71,11 @@
+   inst->status = PRV_Name2IPAddress(inst->name, inst->addresses, DNS_MAX_ADDRESSES);
+   pthread_mutex_unlock(&privops_lock);
+ 
+-  /* Notify the main thread that the result is ready */
++  /* Notify the main thread that the result is ready.  The pipe can lose
++     the byte (on ESP-IDF, a loopback UDP pair whose datagram lwIP drops
++     when it cannot allocate a buffer, on either side), so the flag is
++     also polled by poll_resolving(). */
++  atomic_store(&inst->done, 1);
+   if (write(inst->pipe[1], "", 1) < 0)
+     ;
+ 
+@@ -79,6 +90,8 @@
+   struct DNS_Async_Instance *inst = (struct DNS_Async_Instance *)anything;
+   int i;
+ 
++  SCH_RemoveTimeout(inst->poll_id);
++
+   if (pthread_join(inst->thread, NULL)) {
+     LOG_FATAL("pthread_join() failed");
+   }
+@@ -98,6 +111,22 @@
+ 
+ /* ================================================== */
+ 
++static void
++poll_resolving(void *anything)
++{
++  struct DNS_Async_Instance *inst = (struct DNS_Async_Instance *)anything;
++
++  /* The timeout that called this function is no longer queued */
++  inst->poll_id = 0;
++
++  if (atomic_load(&inst->done))
++    end_resolving(inst->pipe[0], SCH_FILE_INPUT, inst);
++  else
++    inst->poll_id = SCH_AddTimeoutByDelay(POLL_INTERVAL, poll_resolving, inst);
++}
++
++/* ================================================== */
++
+ void
+ DNS_Name2IPAddressAsync(const char *name, DNS_NameResolveHandler handler, void *anything)
+ {
+@@ -108,6 +137,7 @@
+   inst->handler = handler;
+   inst->arg = anything;
+   inst->status = DNS_Failure;
++  atomic_init(&inst->done, 0);
+ 
+   if (pipe(inst->pipe)) {
+     LOG_FATAL("pipe() failed");
+@@ -121,6 +151,7 @@
+   }
+ 
+   SCH_AddFileHandler(inst->pipe[0], SCH_FILE_INPUT, end_resolving, inst);
++  inst->poll_id = SCH_AddTimeoutByDelay(POLL_INTERVAL, poll_resolving, inst);
+ }
+ 
+ /* ================================================== */

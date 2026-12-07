@@ -37,6 +37,7 @@
 
 #ifdef USE_PTHREAD_ASYNCDNS
 #include <pthread.h>
+#include <stdatomic.h>
 
 /* ================================================== */
 
@@ -49,7 +50,13 @@ struct DNS_Async_Instance {
 
   pthread_t thread;
   int pipe[2];
+  atomic_int done;
+  SCH_TimeoutID poll_id;
 };
+
+/* Interval of the check for a finished lookup whose notification was
+   lost */
+#define POLL_INTERVAL 1.0
 
 static pthread_mutex_t privops_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -64,11 +71,13 @@ start_resolving(void *anything)
   inst->status = PRV_Name2IPAddress(inst->name, inst->addresses, DNS_MAX_ADDRESSES);
   pthread_mutex_unlock(&privops_lock);
 
-  /* Notify the main thread that the result is ready.  A lost notification
-     would leave the resolving in progress for good, so a failed write is
-     retried. */
-  while (write(inst->pipe[1], "", 1) < 0)
-    usleep(10000);
+  /* Notify the main thread that the result is ready.  The pipe can lose
+     the byte (on ESP-IDF, a loopback UDP pair whose datagram lwIP drops
+     when it cannot allocate a buffer, on either side), so the flag is
+     also polled by poll_resolving(). */
+  atomic_store(&inst->done, 1);
+  if (write(inst->pipe[1], "", 1) < 0)
+    ;
 
   return NULL;
 }
@@ -80,6 +89,8 @@ end_resolving(int fd, int event, void *anything)
 {
   struct DNS_Async_Instance *inst = (struct DNS_Async_Instance *)anything;
   int i;
+
+  SCH_RemoveTimeout(inst->poll_id);
 
   if (pthread_join(inst->thread, NULL)) {
     LOG_FATAL("pthread_join() failed");
@@ -100,6 +111,22 @@ end_resolving(int fd, int event, void *anything)
 
 /* ================================================== */
 
+static void
+poll_resolving(void *anything)
+{
+  struct DNS_Async_Instance *inst = (struct DNS_Async_Instance *)anything;
+
+  /* The timeout that called this function is no longer queued */
+  inst->poll_id = 0;
+
+  if (atomic_load(&inst->done))
+    end_resolving(inst->pipe[0], SCH_FILE_INPUT, inst);
+  else
+    inst->poll_id = SCH_AddTimeoutByDelay(POLL_INTERVAL, poll_resolving, inst);
+}
+
+/* ================================================== */
+
 void
 DNS_Name2IPAddressAsync(const char *name, DNS_NameResolveHandler handler, void *anything)
 {
@@ -110,6 +137,7 @@ DNS_Name2IPAddressAsync(const char *name, DNS_NameResolveHandler handler, void *
   inst->handler = handler;
   inst->arg = anything;
   inst->status = DNS_Failure;
+  atomic_init(&inst->done, 0);
 
   if (pipe(inst->pipe)) {
     LOG_FATAL("pipe() failed");
@@ -123,6 +151,7 @@ DNS_Name2IPAddressAsync(const char *name, DNS_NameResolveHandler handler, void *
   }
 
   SCH_AddFileHandler(inst->pipe[0], SCH_FILE_INPUT, end_resolving, inst);
+  inst->poll_id = SCH_AddTimeoutByDelay(POLL_INTERVAL, poll_resolving, inst);
 }
 
 /* ================================================== */
