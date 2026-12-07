@@ -44,8 +44,6 @@ const char *wifi_get_custom_ntp_server(void);
 // together; once NTP has started, the source is rebuilt once.
 void wifi_set_ntp_config(const char *server, ntp_family_t family, bool nts);
 
-void wifi_set_timezone(const char *tz);
-
 void wifi_get_ip_str(char *buf, size_t len);
 
 void wifi_get_ip6_str(char *buf, size_t len);

@@ -14,6 +14,7 @@
 #include "touch.h"
 #include "i18n.h"
 #include "ui_common.h"
+#include "ui_timezone.h"
 #include "util.h"
 #include "wifi.h"
 
@@ -116,7 +117,7 @@ uint8_t ui_clock_predict_next_update_digits(void) {
     gettimeofday(&tv, NULL);
     time_t next = tv.tv_sec + 1;
     struct tm timeinfo;
-    localtime_r(&next, &timeinfo);
+    ui_timezone_localtime(next, &timeinfo);
     return digit_change_count(&timeinfo);
 }
 
@@ -352,7 +353,7 @@ void ui_clock_update(void) {
                          DISPLAY_SCAN_BIAS_US;
     now = (time_t)(display_us / 1000000LL);
     int centisecond = (int)((display_us % 1000000LL) / 10000LL);
-    localtime_r(&now, &timeinfo);
+    ui_timezone_localtime(now, &timeinfo);
 
     // Time is valid once NTP has set it: the clock cannot legitimately read
     // earlier than the anchor year (util.h).

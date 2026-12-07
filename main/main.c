@@ -251,7 +251,7 @@ void app_main(void) {
     if (!nvs_config_get_timezone(stored_tz)) {
         str_copy(stored_tz, sizeof(stored_tz), "UTC0");
     }
-    wifi_set_timezone(stored_tz);
+    ui_timezone_apply(stored_tz);
 
     char custom_ntp[MAX_NTP_SERVER_LEN];
     bool have_custom_ntp = nvs_config_get_custom_ntp_server(custom_ntp);
@@ -473,7 +473,7 @@ void app_main(void) {
                     str_copy(stored_tz, sizeof(stored_tz), tz);
                     nvs_config_set_timezone(tz);
                     nvs_config_set_timezone_name(ui_timezone_get_name());
-                    wifi_set_timezone(tz);
+                    ui_timezone_apply(tz);
                     ESP_LOGI(TAG, "Timezone set to: %s", ui_timezone_get_name());
                 }
                 if (result == TZ_SELECT_DONE || result == TZ_SELECT_CANCELLED) {

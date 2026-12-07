@@ -1,5 +1,7 @@
 #include "ui_timezone.h"
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -18,6 +20,17 @@ typedef struct {
     const char *city;
     const char *tz;
 } timezone_entry_t;
+
+// A stretch [from, to) of UTC seconds in which a zone's local time is UTC
+// plus utoff seconds instead of the time from its POSIX TZ string tz. The
+// string holds only the zone's current rule, and tzdata can list
+// transitions that differ from it for some years (Cuba staying on UTC-4
+// from 2026 until November 2027, say).
+typedef struct {
+    const char *tz;
+    uint32_t    from, to;
+    int32_t     utoff;
+} tz_override_t;
 
 // Generated from tzdata 2026f zone1970.tab - deduplicated within each region by
 // functional POSIX equivalence, largest city by population as representative.
@@ -129,6 +142,39 @@ static const timezone_entry_t timezones[] = {
     {"UTC",          "UTC (UTC+0)",                          "UTC0"},
 };
 #define NUM_TIMEZONES ((int)(sizeof(timezones) / sizeof(timezones[0])))
+
+static const tz_override_t tz_overrides[] = {
+    {"CST5CDT,M3.2.0/0,M11.1.0/1", 1772946000u, 1825563600u, -14400},  // 2026-03-08 05:00 to 2027-11-07 05:00 UTC, CDT
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2107897200u, 2121811200u, 7200},  // 2036-10-17 23:00 to 2037-03-28 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2138742000u, 2153260800u, 7200},  // 2037-10-09 23:00 to 2038-03-27 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2168982000u, 2184710400u, 7200},  // 2038-09-24 23:00 to 2039-03-26 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2199826800u, 2216160000u, 7200},  // 2039-09-16 23:00 to 2040-03-24 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2230066800u, 2234304000u, 7200},  // 2040-08-31 23:00 to 2040-10-20 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2260911600u, 2264544000u, 7200},  // 2041-08-23 23:00 to 2041-10-05 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2291756400u, 2295388800u, 7200},  // 2042-08-15 23:00 to 2042-09-27 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2321996400u, 2326233600u, 7200},  // 2043-07-31 23:00 to 2043-09-19 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2352841200u, 2356473600u, 7200},  // 2044-07-22 23:00 to 2044-09-03 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2383686000u, 2387318400u, 7200},  // 2045-07-14 23:00 to 2045-08-26 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2413926000u, 2418163200u, 7200},  // 2046-06-29 23:00 to 2046-08-18 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2444770800u, 2448403200u, 7200},  // 2047-06-21 23:00 to 2047-08-03 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2475010800u, 2479248000u, 7200},  // 2048-06-05 23:00 to 2048-07-25 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2505855600u, 2509488000u, 7200},  // 2049-05-28 23:00 to 2049-07-10 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2536700400u, 2540332800u, 7200},  // 2050-05-20 23:00 to 2050-07-02 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2566940400u, 2571177600u, 7200},  // 2051-05-05 23:00 to 2051-06-24 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2597785200u, 2601417600u, 7200},  // 2052-04-26 23:00 to 2052-06-08 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2628025200u, 2632262400u, 7200},  // 2053-04-11 23:00 to 2053-05-31 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2658870000u, 2663107200u, 7200},  // 2054-04-03 23:00 to 2054-05-23 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2676409200u, 2693347200u, 7200},  // 2054-10-23 23:00 to 2055-05-08 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2708463600u, 2724192000u, 7200},  // 2055-10-29 23:00 to 2056-04-29 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2739913200u, 2754432000u, 7200},  // 2056-10-27 23:00 to 2057-04-14 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 2771362800u, 2785276800u, 7200},  // 2057-10-26 23:00 to 2058-04-06 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 3117913200u, 3131827200u, 7200},  // 2068-10-19 23:00 to 2069-03-30 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 3148758000u, 3163276800u, 7200},  // 2069-10-11 23:00 to 2070-03-29 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 3179602800u, 3194726400u, 7200},  // 2070-10-03 23:00 to 2071-03-28 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 3209842800u, 3226176000u, 7200},  // 2071-09-18 23:00 to 2072-03-26 00:00 UTC, EET
+    {"EET-2EEST,M3.4.4/50,M10.4.4/50", 3240687600u, 3244320000u, 7200},  // 2072-09-09 23:00 to 2072-10-22 00:00 UTC, EET
+    {NULL, 0, 0, 0},
+};
 
 typedef enum {
     TZ_STATE_REGION,
@@ -342,4 +388,35 @@ const char *ui_timezone_get_name(void) {
     snprintf(name_buf, sizeof(name_buf), "%s/%s",
              timezones[selected_tz].region, timezones[selected_tz].city);
     return name_buf;
+}
+
+// The applied zone's stretches: overrides[0 .. num_overrides - 1].
+static const tz_override_t *overrides;
+static int num_overrides;
+
+void ui_timezone_apply(const char *tz) {
+    ESP_LOGI(TAG, "Setting timezone: %s", tz);
+    setenv("TZ", tz, 1);
+    tzset();
+
+    overrides = NULL;
+    num_overrides = 0;
+    for (const tz_override_t *o = tz_overrides; o->tz; o++) {
+        if (strcmp(o->tz, tz) != 0) continue;
+        if (!overrides) overrides = o;
+        num_overrides++;
+    }
+    if (num_overrides) ESP_LOGI(TAG, "%d tzdata override(s)", num_overrides);
+}
+
+void ui_timezone_localtime(time_t t, struct tm *tm) {
+    // Sorted by start, so the scan stops at the first stretch after t.
+    for (int i = 0; i < num_overrides && t >= (time_t)overrides[i].from; i++) {
+        if (t < (time_t)overrides[i].to) {
+            time_t local = t + overrides[i].utoff;
+            gmtime_r(&local, tm);
+            return;
+        }
+    }
+    localtime_r(&t, tm);
 }

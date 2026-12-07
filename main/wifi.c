@@ -510,13 +510,6 @@ void wifi_start_ntp(void) {
 }
 
 
-void wifi_set_timezone(const char *tz) {
-    ESP_LOGI(TAG, "Setting timezone: %s", tz);
-    setenv("TZ", tz, 1);
-    tzset();
-}
-
-
 const char *wifi_get_custom_ntp_server(void) {
     return ntp_cfg.custom_server[0] ? ntp_cfg.custom_server : DEFAULT_NTP_SERVER;
 }

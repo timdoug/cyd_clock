@@ -11,14 +11,17 @@ largest city by population as the representative.
 """
 
 import argparse
+import calendar
 import io
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 
 # tzdata source region files to compile
@@ -122,6 +125,124 @@ def extract_posix_string(tzif_path):
             f"{tzif_path}: no TZif footer (v1 file? zic too old?)"
         ) from None
     return data[second_last_nl + 1 : last_nl].decode("ascii")
+
+
+def read_tzif_transitions(tzif_path):
+    """Return the 64-bit transition times and UT offsets of a TZif v2+ file.
+
+    Returns (times, offsets, initial_offset, abbrevs): offsets[i] and
+    abbrevs[i] apply from times[i] until times[i + 1] (RFC 9636 section
+    3.2).
+    """
+    with open(tzif_path, "rb") as f:
+        data = f.read()
+
+    def header(pos):
+        if data[pos:pos + 4] != b"TZif":
+            raise RuntimeError(f"{tzif_path}: not a TZif file")
+        return data[pos + 4:pos + 5], struct.unpack(">6l", data[pos + 20:pos + 44])
+
+    version, (isutcnt, isstdcnt, leapcnt, timecnt, typecnt, charcnt) = header(0)
+    if version < b"2":
+        raise RuntimeError(f"{tzif_path}: TZif version 1 has no 64-bit data")
+    pos = 44 + timecnt * 5 + typecnt * 6 + charcnt + leapcnt * 8 + isstdcnt + isutcnt
+    _, (isutcnt, isstdcnt, leapcnt, timecnt, typecnt, charcnt) = header(pos)
+    pos += 44
+    times = list(struct.unpack(f">{timecnt}q", data[pos:pos + timecnt * 8]))
+    pos += timecnt * 8
+    indices = data[pos:pos + timecnt]
+    pos += timecnt
+    utoffs = [struct.unpack(">l", data[pos + i * 6:pos + i * 6 + 4])[0]
+              for i in range(typecnt)]
+    abbrinds = [data[pos + i * 6 + 5] for i in range(typecnt)]
+    pos += typecnt * 6
+    chars = data[pos:pos + charcnt]
+    names = [chars[a:chars.index(b"\0", a)].decode("ascii") for a in abbrinds]
+    return (times, [utoffs[i] for i in indices], utoffs[0],
+            [names[i] for i in indices])
+
+
+def posix_offset(posix_tz, t):
+    """UT offset in seconds at time t under a POSIX TZ string (host libc)."""
+    saved = os.environ.get("TZ")
+    os.environ["TZ"] = posix_tz
+    time.tzset()
+    try:
+        return time.localtime(t).tm_gmtoff
+    finally:
+        if saved is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = saved
+        time.tzset()
+
+
+def effective_offset(posix_tz, overrides, t):
+    """UT offset at time t as the firmware computes it: the override
+    covering t, else the POSIX TZ string."""
+    for lo, hi, utoff, _ in overrides:
+        if lo <= t < hi:
+            return utoff
+    return posix_offset(posix_tz, t)
+
+
+def rule_mismatch(tzif_path, posix_tz, start, overrides=()):
+    """Return the first time from `start` on at which the zone's explicit
+    transitions and the firmware's offset (the POSIX TZ string plus
+    `overrides`) differ, or None.
+
+    Checked at each explicit transition (and just before it) and once a
+    day up to the last transition, after which the POSIX string governs.
+    """
+    times, offsets, initial, _ = read_tzif_transitions(tzif_path)
+    if not times or times[-1] < start:
+        return None   # the footer governs the whole window
+
+    def table_offset(t):
+        lo, hi = 0, len(times)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if times[mid] <= t:
+                lo = mid + 1
+            else:
+                hi = mid
+        return offsets[lo - 1] if lo else initial
+
+    samples = [t + d for t in times if t >= start for d in (-1, 0)]
+    samples += range(start, times[-1], 86400)
+    for t in sorted(samples):
+        if t < start or t >= times[-1]:
+            continue
+        if effective_offset(posix_tz, overrides, t) != table_offset(t):
+            return t
+    return None
+
+
+def rule_overrides(tzif_path, posix_tz, start):
+    """Return the stretches ending after `start` in which the zone's
+    explicit transitions disagree with its POSIX TZ string, as
+    (from, to, utoff, abbrev) with UTC epoch bounds: the table's offset
+    utoff applies over [from, to) instead of the rule. Adjacent stretches
+    with the same offset merge.
+
+    The POSIX string (the TZif footer) governs only after the zone's last
+    explicit transition, and the firmware keeps only that string plus
+    these stretches, generated from January 1 of the tzdata release year.
+    """
+    times, offsets, _, abbrevs = read_tzif_transitions(tzif_path)
+    out = []
+    for i in range(len(times) - 1):
+        lo, hi = times[i], times[i + 1]
+        if hi <= start:
+            continue
+        points = [lo, hi - 1] + list(range(lo, hi, 86400))
+        if all(posix_offset(posix_tz, t) == offsets[i] for t in points):
+            continue
+        if out and out[-1][1] == lo and out[-1][2] == offsets[i]:
+            out[-1] = (out[-1][0], hi, offsets[i], out[-1][3])
+        else:
+            out.append((lo, hi, offsets[i], abbrevs[i]))
+    return out
 
 
 def _parse_posix_offset(s):
@@ -366,6 +487,10 @@ def generate_timezone_block(srcdir, zic):
 
         # Extract POSIX strings for all zones
         entries = []
+        year = int(version[:4]) if version and version[:4].isdigit() \
+            else time.gmtime().tm_year
+        check_start = calendar.timegm((year, 1, 1, 0, 0, 0))
+        overrides = {}
         for zone_id in zone_ids:
             tzif_path = os.path.join(tmpdir, zone_id)
             if not os.path.exists(tzif_path):
@@ -376,6 +501,8 @@ def generate_timezone_block(srcdir, zic):
                 print(f"WARNING: {zone_id} has no POSIX-representable rules; "
                       "skipped", file=sys.stderr)
                 continue
+            overrides[zone_id] = rule_overrides(tzif_path, posix_tz,
+                                                check_start)
             region = zone_id.split("/")[0]
             city = zone_display_name(zone_id)
             entries.append((region, city, posix_tz, zone_id))
@@ -405,6 +532,53 @@ def generate_timezone_block(srcdir, zic):
         entries = [v[0] for v in by_region_normalized.values()]
         print(f"After functional dedup (within region): {len(entries)}",
               file=sys.stderr)
+
+        # Each shipped zone gets its overrides, keyed in the firmware by its
+        # POSIX string, so two shipped zones with one string need the same
+        # overrides. A zone merged into another entry by the dedup
+        # (Asia/Hebron into Asia/Gaza, say) is reported if its overrides
+        # differ and have not all ended, since the entry shipped for it
+        # shows the other zone's.
+        # Each shipped zone is then rechecked with its overrides applied.
+        shipped = {e[3]: e[2] for e in entries}
+        by_tz = {}
+        for zone_id, tz in shipped.items():
+            by_tz.setdefault(tz, []).append(zone_id)
+        failed = False
+        for tz, zones in sorted(by_tz.items()):
+            if len({tuple(overrides.get(z, ())) for z in zones}) > 1:
+                print(f"ERROR: {', '.join(zones)} share \"{tz}\" but need "
+                      "different overrides", file=sys.stderr)
+                failed = True
+        for zone_id in sorted(overrides):
+            if not overrides[zone_id]:
+                continue
+            when = time.strftime("%Y-%m-%d",
+                                 time.gmtime(overrides[zone_id][0][0]))
+            if zone_id in shipped:
+                print(f"{zone_id}: {len(overrides[zone_id])} override(s) "
+                      f"from {when}", file=sys.stderr)
+                bad = rule_mismatch(os.path.join(tmpdir, zone_id),
+                                    shipped[zone_id], check_start,
+                                    overrides[zone_id])
+                if bad is not None:
+                    print(f"ERROR: {zone_id}: offset with overrides disagrees "
+                          f"with tzdata at {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(bad))}",
+                          file=sys.stderr)
+                    failed = True
+            else:
+                merged = [z for z in shipped
+                          if z.split("/")[0] == zone_id.split("/")[0] and
+                          normalize_posix_tz(shipped[z]) ==
+                          normalize_posix_tz(extract_posix_string(
+                              os.path.join(tmpdir, zone_id)))]
+                if overrides[zone_id][-1][1] > time.time() and (
+                        not merged or
+                        overrides.get(merged[0]) != overrides[zone_id]):
+                    print(f"WARNING: {zone_id} (not shipped): POSIX rule "
+                          f"disagrees with tzdata from {when}", file=sys.stderr)
+        if failed:
+            raise RuntimeError("timezone overrides failed; see the errors above")
 
         # (UTC always survives dedup: the pass keys on the region, and the
         # UTC entry is the only member of its "UTC" region.)
@@ -451,6 +625,24 @@ def generate_timezone_block(srcdir, zic):
             out.append(f"    {{{r_field + ',':<16s}{c_field + ',':<40s}{t_field}}},")
         out.append("};")
         out.append("#define NUM_TIMEZONES ((int)(sizeof(timezones) / sizeof(timezones[0])))")
+        out.append("")
+
+        # Overrides for each shipped POSIX string, grouped by string and
+        # sorted by start time, ending with a NULL entry.
+        out.append("static const tz_override_t tz_overrides[] = {")
+        for tz in sorted({tz for _, _, tz in labeled}):
+            zone_id = by_tz[tz][0]
+            for lo, hi, utoff, abbrev in overrides.get(zone_id, ()):
+                if not 0 <= lo < hi < 2**32:
+                    raise RuntimeError(f"{zone_id}: override bounds "
+                                       f"{lo}..{hi} exceed uint32_t")
+                span = (time.strftime("%Y-%m-%d %H:%M", time.gmtime(lo)) +
+                        " to " +
+                        time.strftime("%Y-%m-%d %H:%M", time.gmtime(hi)))
+                out.append(f'    {{"{tz}", {lo}u, {hi}u, {utoff}}},  '
+                           f'// {span} UTC, {abbrev}')
+        out.append("    {NULL, 0, 0, 0},")
+        out.append("};")
 
         print(f"\n// {len(labeled)} zones, {len(seen_regions)} regions",
               file=sys.stderr)
@@ -465,7 +657,9 @@ def update_ui_timezone(path, generated_block):
 
     pattern = (
         r"// Generated from (?:tzdata \S+ )?zone1970\.tab.*?"
-        r"#define NUM_TIMEZONES [^\n]*\n(?:\n)?"
+        r"#define NUM_TIMEZONES [^\n]*\n"
+        r"(?:\nstatic const tz_override_t tz_overrides\[\] = \{.*?\n\};\n)?"
+        r"(?:\n)?"
     )
     updated, count = re.subn(pattern, generated_block, source, count=1, flags=re.S)
     if count != 1:
