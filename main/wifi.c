@@ -130,6 +130,17 @@ static void station_got_address(void) {
     ntp_network_changed(true);
 }
 
+static bool have_global_ip6(esp_netif_t *netif) {
+    esp_ip6_addr_t addrs[CONFIG_LWIP_IPV6_NUM_ADDRESSES];
+    int count = esp_netif_get_all_ip6(netif, addrs);
+    for (int i = 0; i < count; i++) {
+        if (esp_netif_ip6_get_addr_type(&addrs[i]) == ESP_IP6_ADDR_IS_GLOBAL) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT) {
@@ -205,6 +216,23 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             if (esp_netif_ip6_get_addr_type(&event->ip6_info.ip) == ESP_IP6_ADDR_IS_GLOBAL) {
                 station_got_address();
             }
+        } else if (event_id == IP_EVENT_STA_LOST_IP) {
+            // Posted CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL (120 s) after
+            // the IPv4 address was cleared, when it is still clear: a DHCP
+            // lease that ended with the station still associated, or a
+            // disconnect that lasted that long (the bit is already clear
+            // then, also after a reconnect to an IPv6-only network). A
+            // global IPv6 address keeps the station connected. The DHCP
+            // client stays in discovery, and the next lease arrives as
+            // IP_EVENT_STA_GOT_IP.
+            const ip_event_got_ip_t *event = event_data;
+            if (have_global_ip6(event->esp_netif)) {
+                ESP_LOGW(TAG, "IPv4 address lost; IPv6 still usable");
+            } else if (xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT) &
+                       WIFI_CONNECTED_BIT) {
+                ESP_LOGW(TAG, "IPv4 address lost");
+                ntp_network_changed(false);
+            }
         }
     }
 }
@@ -234,6 +262,10 @@ void wifi_init(void) {
                                                         NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
                                                         IP_EVENT_STA_GOT_IP,
+                                                        &wifi_event_handler,
+                                                        NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
+                                                        IP_EVENT_STA_LOST_IP,
                                                         &wifi_event_handler,
                                                         NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
