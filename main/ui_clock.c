@@ -51,11 +51,15 @@ extern volatile uint32_t clock_latency_us;
 #define COLOR_SYNC_WAIT COLOR_ORANGE
 
 // chronyd keeps its leap status "Normal" while the sources are unreachable
-// (holdover), so the status line also turns orange once the last clock
-// update is older than four update intervals, and never sooner than
-// 1024 s, chronyd's default maximum polling interval.
-#define STATS_STALE_INTERVALS 4
-#define STATS_STALE_MIN_S     1024
+// (holdover), so the status line also turns orange while the station has
+// no address, and once the last clock update is older than 2.5 polling
+// intervals (servers unreachable over a working link). The clock is
+// updated on each sample from the selected source, the transmit timeout
+// is randomised by up to 2%, and one lost reply delays the update to just
+// over two intervals.
+#define STATS_STALE_POLLS   2.5
+// log2 seconds, chronyd's default minimum polling interval
+#define STATS_DEFAULT_POLL  6
 #define COLOR_STATS     COLOR_GRAY
 
 static int last_hour = -1;
@@ -280,6 +284,21 @@ static void draw_line_cached(int y, char *cache, size_t cache_len,
     str_copy(cache, cache_len, field);
 }
 
+// The polling interval, in seconds, that bounds the wait for the next
+// clock update: the interval of the selected source. With no source
+// selected (offline sources, or a source switch that is waiting for a
+// sample from the new best source), the longest interval among the
+// sources is used.
+static double stats_poll_interval(const ces_status_t *st) {
+    int poll = STATS_DEFAULT_POLL;
+    for (int i = 0; i < st->n_sources; i++) {
+        const ces_source_t *src = &st->sources[i];
+        if (src->state == '*') return ldexp(1.0, src->poll);
+        if (src->poll > poll) poll = src->poll;
+    }
+    return ldexp(1.0, poll);
+}
+
 // chronyd's tracking report in chronyc's wording ("chronyc tracking"),
 // padding after the labels compacted to fit 40 columns: the reference and
 // its stratum (or "Not synchronised" and the configured server), the
@@ -298,14 +317,12 @@ static void draw_ntp_stats(int sec) {
         // with the configured server that chronyd is trying
         snprintf(line1, sizeof(line1), "Not synchronised: %.60s", wifi_get_custom_ntp_server());
     }
-    bool sync_ok = synced_here;
-    if (synced_here) {
+    bool sync_ok = synced_here && wifi_is_connected();
+    if (sync_ok) {
         struct timeval tv;
         gettimeofday(&tv, NULL);
         double age = (double)tv.tv_sec - (double)st->ref_time.tv_sec;
-        double stale = STATS_STALE_INTERVALS * st->last_update_interval;
-        if (stale < STATS_STALE_MIN_S) stale = STATS_STALE_MIN_S;
-        sync_ok = age <= stale;
+        sync_ok = age <= STATS_STALE_POLLS * stats_poll_interval(st);
     }
     // A color flip recolors the line even where the text is unchanged.
     bool line1_force = (sync_ok != last_sync_ok);
